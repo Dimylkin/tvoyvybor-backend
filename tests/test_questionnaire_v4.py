@@ -1,3 +1,5 @@
+from collections import Counter
+from itertools import pairwise
 from uuid import uuid4
 
 import pytest
@@ -5,7 +7,7 @@ from test_quest_api import client as client
 from test_quest_api import headers
 
 from app.career_profile_rules import practice, survey_contexts
-from app.questionnaire_catalog_v4 import QUESTIONS_V4
+from app.questionnaire_catalog_v4 import QUESTIONS_V4, QUESTIONS_V5
 from app.questionnaire_interpretation_v2 import interpret
 
 
@@ -22,8 +24,21 @@ def test_catalogue_is_stable_interleaved_and_semantically_correct():
     by_id = {q["id"]: q for q in QUESTIONS_V4}
     assert set(by_id) == {f"V4Q{i:02}" for i in range(1, 25)}
     assert QUESTIONS_V4[0]["id"] == "V4Q01"
-    assert all(
-        QUESTIONS_V4[i]["format"] != QUESTIONS_V4[i + 1]["format"] for i in range(18)
+    assert [q["id"] for q in QUESTIONS_V4[-6:]] == [
+        "V4Q09",
+        "V4Q12",
+        "V4Q11",
+        "V4Q17",
+        "V4Q13",
+        "V4Q14",
+    ]
+    assert {q["id"]: q for q in QUESTIONS_V5} == by_id
+    formats = [q["format"] for q in QUESTIONS_V5]
+    assert len(formats) == 24
+    assert Counter(formats) == {"bipolar": 14, "choice": 6, "scale": 4}
+    equal_neighbors = [a == b for a, b in pairwise(formats)]
+    assert len(equal_neighbors) == 23 and not any(
+        a and b for a, b in pairwise(equal_neighbors)
     )
     assert by_id["V4Q07"]["alternatives"][0]["signals"] == ["independent"]
     assert by_id["V4Q07"]["alternatives"][1]["signals"] == ["collaboration"]
@@ -43,7 +58,7 @@ def test_catalogue_is_stable_interleaved_and_semantically_correct():
 def test_directional_interest_is_preliminary_and_independent(responses, context):
     contexts = survey_contexts(signals(responses))
     assert contexts[context]["label"] == "positive"
-    directions, leaders, conclusion = practice([], set(), contexts)
+    directions, leaders, conclusion = practice([], set(), contexts, all_completed=False)
     assert conclusion == "survey" and not leaders
     assert all(d["score"] is None for d in directions)
     if context == "R":
@@ -92,7 +107,7 @@ def test_api_latest_version_and_old_client_protection(client):
     latest = client.get("/questionnaire/capabilities", headers=headers()).json()[
         "latest_catalog_version"
     ]
-    assert latest == 4
+    assert latest == 5
     result = client.post(
         "/questionnaire/attempts",
         headers=headers(),
@@ -100,7 +115,7 @@ def test_api_latest_version_and_old_client_protection(client):
     )
     assert result.status_code == 201
     assert result.json()["current_question_id"] == "V4Q01"
-    assert result.json()["interpretation_version"] == 3
+    assert result.json()["interpretation_version"] == 4
     assert (
         client.get("/questionnaire/state?version=3", headers=headers()).status_code
         == 409
@@ -223,3 +238,87 @@ def test_qa_evidence_can_produce_an_adjacent_recommendation(client):
     assert qa["represented"] is False and qa["score"] is None
     assert set(qa["source_ids"]) == {"q:V4Q04", "q:V4Q16"}
     assert profile["leaders"] == []
+
+
+@pytest.mark.parametrize(
+    "qid, context", [("V4Q21", "B"), ("V4Q22", "F"), ("V4Q23", "D"), ("V4Q24", "R")]
+)
+def test_high_scale_stands_on_its_own_in_the_new_interpretation(qid, context):
+    result = signals({qid: answered(5)})
+    assert survey_contexts(result, 3)[context]["label"] == "insufficient"
+    summary = survey_contexts(result, 4)[context]
+    assert summary["label"] == "positive"
+    assert summary["high_questions"] == [qid]
+    assert summary["comparative_questions"] == summary["choice_questions"] == []
+    assert (
+        survey_contexts(signals({qid: answered(1)}), 4)[context]["label"]
+        == "insufficient"
+    )
+
+
+def test_scale_and_relative_preference_can_conflict_without_any_positive_choices():
+    answers = {"V4Q02": answered(2), "V4Q09": answered(2)}
+    assert survey_contexts(signals(answers), 4)["B"]["label"] == "relative"
+    result = signals({**answers, "V4Q21": answered(4)})
+    assert survey_contexts(result, 3)["B"]["label"] == "relative"
+    summary = survey_contexts(result, 4)["B"]
+    assert summary["label"] == "mixed"
+    assert summary["high_questions"] == ["V4Q21"]
+    assert summary["negative_questions"] == ["V4Q02", "V4Q09"]
+    assert summary["positive_questions"] == []
+
+
+@pytest.mark.parametrize(
+    "qid, option_signals",
+    [
+        (
+            "V4Q15",
+            [
+                "B systems testing",
+                "F interfaces improvement",
+                "D data analysis",
+                "people needs user_research",
+            ],
+        ),
+        (
+            "V4Q16",
+            ["creation", "improvement", "testing software", "organization structuring"],
+        ),
+        (
+            "V4Q17",
+            [
+                "B systems fixing investigation",
+                "F interfaces improvement",
+                "D data analysis",
+                "R people requirements",
+            ],
+        ),
+        (
+            "V4Q18",
+            ["independent", "collaboration", "experiment", "planning structuring"],
+        ),
+        (
+            "V4Q19",
+            [
+                "testing software",
+                "investigation fixing",
+                "structuring analysis",
+                "user_research people",
+            ],
+        ),
+        (
+            "V4Q20",
+            [
+                "user_research people",
+                "F interfaces improvement",
+                "R people needs requirements",
+                "F interfaces testing software",
+            ],
+        ),
+    ],
+)
+def test_each_choice_option_has_the_expected_signals(qid, option_signals):
+    for index, expected in enumerate(option_signals, start=1):
+        result = interpret({qid: answered([f"option{index}"])}, QUESTIONS_V5)
+        assert result["choices"] == {trait: [qid] for trait in expected.split()}
+        assert not result["comparative"] and not result["absolute"]

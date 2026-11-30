@@ -15,6 +15,12 @@ DIRECTIONS = {
     ),
 }
 CONTEXTS = {"backend": ("B",), "frontend": ("F",), "analytics": ("D", "R")}
+DIRECTION_BY_KIND = {
+    kind: code for code, (_, kinds) in DIRECTIONS.items() for kind in kinds
+}
+STRONG_PRACTICE = 3.5
+LOW_PRACTICE = 2.5
+LEADER_MARGIN = 0.4
 
 
 def rounded(value):
@@ -27,10 +33,11 @@ def survey_contexts(result, interpretation_version=2):
     contexts = {}
     for context in "BFDR":
         comparative = result["comparative"].get(context, {})
-        positives = {
+        comparative_positive = {
             x["question_id"] for x in comparative.get("evidence", []) if x["value"] > 0
         }
-        positives.update(result["choices"].get(context, []))
+        choices = set(result["choices"].get(context, []))
+        positives = comparative_positive | choices
         negatives = {
             x["question_id"] for x in comparative.get("evidence", []) if x["value"] < 0
         }
@@ -46,6 +53,8 @@ def survey_contexts(result, interpretation_version=2):
             if context in item["signals"] and item["value"] <= 2
         }
         positive = len(positives) >= 2 or bool(positives and high - positives)
+        if interpretation_version >= 4:
+            positive = positive or bool(high)
         weak = len(neither) >= 2 or bool(neither and low - neither)
         contradictory = (
             interpretation_version >= 3
@@ -70,33 +79,51 @@ def survey_contexts(result, interpretation_version=2):
             "neither_questions": sorted(neither),
             "absolute_questions": sorted(high | low),
         }
+        if interpretation_version >= 4:
+            contexts[context].update(
+                comparative_questions=sorted(comparative_positive),
+                choice_questions=sorted(choices),
+                high_questions=sorted(high),
+                low_questions=sorted(low),
+            )
     return contexts
 
 
-def practice(observations, attempted_kinds, survey=None):
-    """Aggregate one latest confirmed observation per action with equal quest weight."""
-    survey = survey or {}
-    by_kind = defaultdict(list)
+def valid_rating(rating):
+    return type(rating) is int and 1 <= rating <= 5
+
+
+def quest_weighted_mean(observations):
+    per_quest = defaultdict(list)
     for observation in observations:
-        if type(observation["rating"]) is int and 1 <= observation["rating"] <= 5:
+        per_quest[observation["quest_id"]].append(observation["rating"])
+    averages = [sum(ratings) / len(ratings) for ratings in per_quest.values()]
+    return sum(averages) / len(averages) if averages else None
+
+
+def practice(observations, attempted_kinds, survey=None, *, all_completed):
+    """Give each quest equal weight within its kind, then weight kinds equally."""
+    survey = survey or {}
+    latest = {
+        (observation["quest_id"], observation["code"]): observation
+        for observation in observations
+    }
+    by_kind = defaultdict(list)
+    for observation in latest.values():
+        if valid_rating(observation["rating"]):
             by_kind[observation["kind"]].append(observation)
     directions = []
     for code, (title, kinds) in DIRECTIONS.items():
         groups = [by_kind[kind] for kind in kinds if by_kind[kind]]
-        values = [
-            rounded(sum(o["rating"] for o in group) / len(group)) for group in groups
-        ]
-        raw_values = [sum(o["rating"] for o in group) / len(group) for group in groups]
-        score = rounded(sum(raw_values) / len(raw_values)) if raw_values else None
-        qualified = (
-            len(groups) == 2
-            and sum(map(len, groups)) >= 3
-            and all(
-                any(o["code"] in required for o in by_kind[kind])
-                for kind, required in kinds.items()
-            )
-        )
+        kind_scores = {kind: quest_weighted_mean(by_kind[kind]) for kind in kinds}
+        values = [value for value in kind_scores.values() if value is not None]
+        score = rounded(sum(values) / len(values)) if values else None
+        has_main_rating = {
+            kind: any(o["code"] in required for o in by_kind[kind])
+            for kind, required in kinds.items()
+        }
         all_values = [o["rating"] for group in groups for o in group]
+        qualified = len(all_values) >= 3 and all(has_main_rating.values())
         directions.append(
             {
                 "code": code,
@@ -115,12 +142,12 @@ def practice(observations, attempted_kinds, survey=None):
                 "trials": [
                     {
                         "kind": kind,
-                        "score": rounded(
-                            sum(o["rating"] for o in by_kind[kind]) / len(by_kind[kind])
-                        )
-                        if by_kind[kind]
+                        "score": rounded(kind_scores[kind])
+                        if kind_scores[kind] is not None
                         else None,
                         "observations": by_kind[kind],
+                        "has_main_rating": has_main_rating[kind],
+                        "main_actions": sorted(kinds[kind]),
                     }
                     for kind in kinds
                 ],
@@ -128,7 +155,7 @@ def practice(observations, attempted_kinds, survey=None):
                 or bool(values and max(values) - min(values) >= 1.5),
             }
         )
-    comparable = all(d["sufficient"] for d in directions)
+    comparable = all_completed and all(d["sufficient"] for d in directions)
     scores = [d["score"] for d in directions if d["score"] is not None]
     maximum = max(scores, default=None)
     leaders = (
@@ -137,8 +164,8 @@ def practice(observations, attempted_kinds, survey=None):
             for d in directions
             if comparable
             and d["score"] is not None
-            and d["score"] >= 3.5
-            and rounded(maximum - d["score"]) <= 0.4
+            and d["score"] >= STRONG_PRACTICE
+            and rounded(maximum - d["score"]) <= LEADER_MARGIN
         ]
         if maximum is not None
         else []
@@ -147,7 +174,7 @@ def practice(observations, attempted_kinds, survey=None):
         "leaders"
         if leaders
         else "weak"
-        if comparable and maximum is not None and maximum <= 2.5
+        if comparable and maximum is not None and maximum <= LOW_PRACTICE
         else "no_clear_direction"
         if comparable
         else "local"

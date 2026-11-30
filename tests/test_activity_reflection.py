@@ -559,3 +559,242 @@ def test_clear_repeat_preserves_ratings_and_idempotency(games):
     assert result["traits"]["investigation"]["game"] == 5
     invalid = {**clear, "request_id": str(uuid4()), "repeat": True}
     assert games.put(url, headers=headers(), json=invalid).status_code == 422
+
+
+def run_complete_career_scenario(client):
+    # This scenario also runs against the live stand through its public API.
+    catalog_version = 5
+    questions = client.get(
+        f"/questionnaire/catalog?version={catalog_version}", headers=headers()
+    ).json()["questions"]
+    attempt = client.post(
+        "/questionnaire/attempts",
+        headers=headers(),
+        json={"request_id": str(uuid4()), "catalog_version": catalog_version},
+    ).json()
+    base = f"/questionnaire/attempts/{attempt['id']}"
+    choices = {
+        "V4Q01": 0,
+        "V4Q02": 2,
+        "V4Q09": 2,
+        "V4Q15": ["option2"],
+        "V4Q16": ["option2", "option4"],
+        "V4Q21": 5,
+        "V4Q22": 5,
+        "V4Q23": 5,
+    }
+    for index, question in enumerate(questions):
+        qid = question["id"]
+        saved = client.put(
+            base + "/progress",
+            headers=headers(),
+            json={
+                "request_id": str(uuid4()),
+                "expected_revision": index,
+                "current_question_id": questions[min(index + 1, 23)]["id"],
+                "answer": {
+                    "question_id": qid,
+                    "answer": {"status": "answered", "value": choices[qid]}
+                    if qid in choices
+                    else {"status": "skipped"},
+                },
+            },
+        )
+        assert saved.status_code == 200, saved.text
+    initial = profile(client)["career_profile"]
+    assert not initial["survey_available"]
+    assert initial["practice_readiness"]["total_quests"] == 6
+    completed = client.post(
+        base + "/complete",
+        headers=headers(),
+        json={
+            "request_id": str(uuid4()),
+            "expected_revision": 24,
+        },
+    )
+    assert completed.status_code == 200, completed.text
+    summary = client.get(base + "/results", headers=headers()).json()["summary"]
+    surveyed = profile(client)["career_profile"]
+    assert surveyed["survey_available"]
+    assert summary["B"]["label"] == surveyed["survey_contexts"]["B"]["label"] == "mixed"
+    assert summary["F"]["high_questions"] == ["V4Q22"]
+    assert "V4Q01" not in summary["B"]["negative_questions"]
+    assert surveyed["conclusion"] == "survey"
+    assert all(
+        card["basis"] == "questionnaire" and card["score"] is None
+        for card in surveyed["careers"]
+    )
+
+    ratings = {
+        "diagnosis": 5,
+        "code": 5,
+        "responsive": 2,
+        "ux": 2,
+        "interview": 4,
+        "data": 4,
+    }
+    ids = {}
+    for index, (kind, rating) in enumerate(ratings.items()):
+        qid = start(client, kind)
+        ids[kind] = qid
+        solve(client, qid, kind)
+        history = next(
+            item for item in profile(client)["history"] if item["quest_id"] == qid
+        )
+        changes = []
+        for activity in history["activities"]:
+            code = activity["code"]
+            change = {"code": code, "rating": rating}
+            if (kind, code) == ("diagnosis", "verification"):
+                change["rating"] = "unable"
+            if (kind, code) == ("responsive", "interface"):
+                change["reason"] = "difficulty"
+            changes.append(change)
+        payload = {
+            "request_id": str(uuid4()),
+            "changes": changes,
+            "repeat": rating >= 4,
+        }
+        endpoint = f"/quests/{qid}/reflection-v2"
+        response = client.put(endpoint, headers=headers(), json=payload)
+        assert response.status_code == 200, response.text
+        assert (
+            client.put(endpoint, headers=headers(), json=payload).json()
+            == response.json()
+        )
+        preliminary = profile(client)["career_profile"]
+        assert preliminary["practice_readiness"]["completed_quests"] == index
+        assert preliminary["practice_readiness"]["rated_quests"] == index + 1
+        assert preliminary["status"] == "preliminary"
+        if index == 5:
+            assert all(
+                direction["sufficient"] for direction in preliminary["directions"]
+            )
+            assert preliminary["leaders"] == []
+        if index == 2:
+            frontend = preliminary["directions"][1]
+            assert frontend["comparison"]["F"] == "insufficient"
+        for line in ("1", "2"):
+            assert (
+                action(client, qid, "dialogue-line", line, "debrief").status_code == 200
+            )
+        assert action(client, qid, "report").status_code == 200
+        assert action(client, qid, "finish").status_code == 200
+
+    established = profile(client)["career_profile"]
+    assert established["status"] == "established"
+    assert established["practice_readiness"] == {
+        "ready": True,
+        "total_quests": 6,
+        "completed_quests": 6,
+        "rated_quests": 6,
+    }
+    assert [item["score"] for item in established["directions"]] == [5, 2, 4]
+    assert established["directions"][0]["comparison"] == {"B": "mixed"}
+    assert established["directions"][1]["comparison"] == {"F": "divergent"}
+    assert established["directions"][2]["comparison"] == {
+        "D": "aligned",
+        "R": "insufficient",
+    }
+    assert all(
+        item["questionnaire_order"] == "before"
+        for direction in established["directions"]
+        for trial in direction["trials"]
+        for item in trial["observations"]
+    )
+    assert established["next_step"]["quest_id"] is None
+    cards = {card["code"]: card for card in established["careers"]}
+    assert cards["backend"]["score"] == 5
+    assert {item["quest_id"] for item in cards["backend"]["evidence"]} == {
+        ids["diagnosis"],
+        ids["code"],
+    }
+    assert cards["backend"]["basis"] == "combined"
+    assert {q["question_id"] for q in cards["backend"]["question_evidence"]} == {
+        "V4Q02",
+        "V4Q09",
+        "V4Q21",
+    }
+    assert (
+        cards["analytics"]["basis"] == "combined" and cards["analytics"]["preliminary"]
+    )
+    assert cards["analytics"]["score"] is None
+    assert (
+        cards["business"]["basis"] == "first_impression"
+        and cards["business"]["score"] is None
+    )
+    assert cards["qa"]["basis"] == "practice"
+    assert all(
+        item["activity"] == "Проверять результат" for item in cards["qa"]["evidence"]
+    )
+    assert established["repeat"][str(ids["diagnosis"])] is True
+    assert established["repeat"][str(ids["responsive"])] is False
+
+    other = client.get("/activity-profile", headers=headers(2)).json()["career_profile"]
+    assert other["status"] == "empty"
+    assert (
+        not other["survey_available"]
+        and other["practice_readiness"]["rated_quests"] == 0
+    )
+    retake = client.post(
+        "/questionnaire/attempts",
+        headers=headers(),
+        json={
+            "request_id": str(uuid4()),
+            "catalog_version": catalog_version,
+            "retake": True,
+        },
+    )
+    assert retake.status_code == 201
+    assert (
+        profile(client)["career_profile"]["survey_contexts"]
+        == established["survey_contexts"]
+    )
+    return established
+
+
+def test_full_career_profile_scenario(games):
+    run_complete_career_scenario(games)
+
+
+def test_additional_published_probe_counts_towards_readiness(games):
+    established = run_complete_career_scenario(games)
+    from sqlalchemy import select
+
+    from app.database import get_session
+    from app.main import app
+    from app.quest_models import QuestDefinition
+
+    generator = app.dependency_overrides[get_session]()
+    session = next(generator)
+    existing = session.scalar(
+        select(QuestDefinition).where(
+            QuestDefinition.id == established["directions"][0]["quests"][0]["id"]
+        )
+    )
+    extra = QuestDefinition(
+        slug="additional-professional-trial",
+        title="Дополнительная проба",
+        description="Тест",
+        category=existing.category,
+        direction_id=existing.direction_id,
+        giver_npc_id=existing.giver_npc_id,
+        location_slug=existing.location_slug,
+        availability_config=existing.availability_config,
+        is_published=False,
+    )
+    session.add(extra)
+    session.commit()
+    assert profile(games)["career_profile"]["practice_readiness"]["total_quests"] == 6
+    extra.is_published = True
+    session.commit()
+    updated = profile(games)["career_profile"]
+    assert updated["practice_readiness"] == {
+        "ready": False,
+        "total_quests": 7,
+        "completed_quests": 6,
+        "rated_quests": 6,
+    }
+    assert updated["status"] == "preliminary"
+    assert updated["next_step"]["quest_id"] == extra.id
+    generator.close()

@@ -193,8 +193,13 @@ def test_v2_attempt_validation_replay_and_legacy_client(client):
     }
     assert client.put(url, headers=headers(), json=invalid).status_code == 422
     assert client.put(url, headers=headers(2), json=invalid).status_code == 404
+    latest = client.get("/questionnaire/capabilities", headers=headers()).json()[
+        "latest_catalog_version"
+    ]
     assert (
-        client.get("/questionnaire/catalog?version=5", headers=headers()).status_code
+        client.get(
+            f"/questionnaire/catalog?version={latest + 1}", headers=headers()
+        ).status_code
         == 404
     )
 

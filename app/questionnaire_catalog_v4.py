@@ -602,3 +602,9 @@ ORDER = [
     14,
 ]
 QUESTIONS_V4 = [_QUESTIONS[number] for number in ORDER]
+
+# V5 keeps the same questions and IDs. Only the tail changes to avoid runs
+# of more than two identical formats without reordering published V4 attempts.
+QUESTIONS_V5 = [
+    _QUESTIONS[number] for number in [*ORDER[:15], 4, 20, 9, 12, 17, 11, 13, 24, 14]
+]

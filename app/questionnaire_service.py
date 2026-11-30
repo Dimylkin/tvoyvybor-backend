@@ -13,7 +13,7 @@ from app.questionnaire_catalog import (
 )
 from app.questionnaire_catalog_v2 import QUESTIONS_V2
 from app.questionnaire_catalog_v3 import QUESTIONS_V3
-from app.questionnaire_catalog_v4 import QUESTIONS_V4
+from app.questionnaire_catalog_v4 import QUESTIONS_V4, QUESTIONS_V5
 from app.questionnaire_interpretation_v2 import interpret
 from app.questionnaire_models import (
     QuestionnaireAnswer,
@@ -22,8 +22,15 @@ from app.questionnaire_models import (
     now,
 )
 
-CATALOGS = {1: QUESTIONS, 2: QUESTIONS_V2, 3: QUESTIONS_V3, 4: QUESTIONS_V4}
-LATEST_CATALOG_VERSION = 4
+CATALOGS = {
+    1: QUESTIONS,
+    2: QUESTIONS_V2,
+    3: QUESTIONS_V3,
+    4: QUESTIONS_V4,
+    5: QUESTIONS_V5,
+}
+INTERPRETATION_VERSIONS = {1: 1, 2: 2, 3: 2, 4: 3, 5: 4}
+LATEST_CATALOG_VERSION = max(CATALOGS)
 
 
 def validate_answer(question_id, answer, version=1):
@@ -215,7 +222,7 @@ class QuestionnaireService:
             user_id=self.user_id,
             number=(attempts[0].number + 1 if attempts else 1),
             catalog_version=version,
-            interpretation_version=1 if version == 1 else 3 if version >= 4 else 2,
+            interpretation_version=INTERPRETATION_VERSIONS[version],
             status="in_progress",
             current_question_id=CATALOGS[version][0]["id"],
             revision=0,
