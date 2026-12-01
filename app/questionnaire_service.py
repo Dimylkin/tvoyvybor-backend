@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.career_profile_rules import survey_contexts
 from app.models import User
 from app.questionnaire_catalog import (
+    CATALOG_VERSION,
     QUESTION_BY_ID,
     QUESTIONS,
 )
@@ -199,7 +200,19 @@ class QuestionnaireService:
             )
         )
         if previous:
-            if previous.operation != operation or previous.request != request:
+            saved_request = previous.request
+            if (
+                previous.operation == operation == "start"
+                and "catalog_version" not in saved_request
+                and "catalog_version" in request
+            ):
+                # Old start records omitted both the default and explicit V1.
+                version = request["catalog_version"]
+                if version is None or (
+                    version == previous.result["catalog_version"] == CATALOG_VERSION
+                ):
+                    saved_request = {**saved_request, "catalog_version": version}
+            if previous.operation != operation or saved_request != request:
                 raise HTTPException(409, "Request ID has different content")
             return previous.result, previous.status_code
         result, code = callback()

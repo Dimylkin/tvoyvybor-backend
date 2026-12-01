@@ -75,6 +75,13 @@ def test_new_attempt_uses_server_catalogue_and_rejects_outdated_clients(client):
     assert attempt["completed_at"] is None
     retry = client.post("/questionnaire/attempts", headers=headers(), json=payload)
     assert retry.status_code == 201 and retry.json() == attempt
+    conflict = client.post(
+        "/questionnaire/attempts",
+        headers=headers(),
+        json={**payload, "catalog_version": 1},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "Request ID has different content"
     resume = client.post(
         "/questionnaire/attempts", headers=headers(), json={"request_id": request_id()}
     )
@@ -96,13 +103,34 @@ def test_preexisting_start_replay_and_resume_keep_the_historical_catalogue(clien
     ):
         retry = client.post("/questionnaire/attempts", headers=headers(), json=body)
         assert retry.status_code == 201 and retry.json() == saved
-    resume = client.post(
-        "/questionnaire/attempts", headers=headers(), json={"request_id": request_id()}
-    )
+    payload = {"request_id": request_id()}
+    resume = client.post("/questionnaire/attempts", headers=headers(), json=payload)
     assert resume.status_code == 200
     assert resume.json()["id"] == saved["id"]
     assert resume.json()["catalog_version"] == 1
     assert resume.json()["current_question_id"] == "Q01"
+    conflict = client.post(
+        "/questionnaire/attempts",
+        headers=headers(),
+        json={**payload, "catalog_version": 1},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "Request ID has different content"
+
+
+def test_stored_unversioned_v5_operation_only_replays_without_version(client):
+    operation_id = request_id()
+    saved = seed_historical_attempt(5, operation_id=operation_id)
+    payload = {"request_id": operation_id}
+    retry = client.post("/questionnaire/attempts", headers=headers(), json=payload)
+    assert retry.status_code == 201 and retry.json() == saved
+    conflict = client.post(
+        "/questionnaire/attempts",
+        headers=headers(),
+        json={**payload, "catalog_version": 1},
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "Request ID has different content"
 
 
 def test_questionnaire_resume_conflicts_and_retake(client):

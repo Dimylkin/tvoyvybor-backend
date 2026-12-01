@@ -120,9 +120,7 @@ def execute(service, data, operation, payload, callback, response):
 )
 def start(data: Start, response: Response, session: SessionDep, user: UserDep):
     service = QuestionnaireService(session, user.id)
-    payload = {"retake": data.retake}
-    if data.catalog_version not in (None, CATALOG_VERSION):
-        payload["catalog_version"] = data.catalog_version
+    payload = {"retake": data.retake, "catalog_version": data.catalog_version}
     return execute(
         service,
         data,
