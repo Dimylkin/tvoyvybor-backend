@@ -529,7 +529,9 @@ def test_final_report_uses_only_current_users_persisted_interest_events(
 ) -> None:
     client, _ = attempt_client
     assert client.get("/final-report").status_code == 401
-    assert client.get("/final-report", headers=auth(3)).json() == {
+    empty = client.get("/final-report", headers=auth(3)).json()
+    assert empty.pop("career_profile")["status"] == "empty"
+    assert empty == {
         "event_count": 0,
         "completed_task_count": 0,
         "directions": [],
@@ -545,7 +547,10 @@ def test_final_report_uses_only_current_users_persisted_interest_events(
 
     report = client.get("/final-report", headers=auth(2))
     assert report.status_code == 200
-    assert report.json() == {
+    payload = report.json()
+    current_profile = client.get("/activity-profile", headers=auth(2)).json()
+    assert payload.pop("career_profile") == current_profile["career_profile"]
+    assert payload == {
         "event_count": 2,
         "completed_task_count": 1,
         "directions": [
