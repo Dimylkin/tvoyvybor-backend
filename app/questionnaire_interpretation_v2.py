@@ -3,9 +3,12 @@
 from collections import defaultdict
 
 from app.questionnaire_catalog_v2 import QUESTIONS_V2
+from app.questionnaire_dtos import Answer, QuestionnaireQuestion, StructuredResults
 
 
-def interpret(answers, questions=QUESTIONS_V2):
+def interpret(
+    answers: dict[str, Answer], questions: list[QuestionnaireQuestion] = QUESTIONS_V2
+) -> StructuredResults:
     comparative = defaultdict(list)
     neither = defaultdict(list)
     choices = defaultdict(list)

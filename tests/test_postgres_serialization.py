@@ -177,7 +177,7 @@ def test_questionnaire_conflicting_revisions_are_serialized():
         QuestionnaireAttempt,
         QuestionnaireOperation,
     )
-    from app.questionnaire_service import QuestionnaireService
+    from app.questionnaire_service import CATALOGS, QuestionnaireService
 
     engine = create_engine(POSTGRES_URL, pool_pre_ping=True)
     email = f"questionnaire-{uuid4()}@example.test"
@@ -192,6 +192,8 @@ def test_questionnaire_conflicting_revisions_are_serialized():
             initial, _ = service.execute(
                 str(uuid4()), "start", {"retake": False}, lambda: service.start(False)
             )
+        questions = CATALOGS[initial["catalog_version"]]
+        next_question, other_question = (question["id"] for question in questions[1:3])
         started, finished = Event(), Event()
 
         def second_write():
@@ -203,7 +205,9 @@ def test_questionnaire_conflicting_revisions_are_serialized():
                         str(uuid4()),
                         "progress",
                         {"attempt": initial["id"], "revision": 0},
-                        lambda: service.progress(initial["id"], 0, "Q03", None),
+                        lambda: service.progress(
+                            initial["id"], 0, other_question, None
+                        ),
                     )
                 except HTTPException as error:
                     assert error.status_code == 409
@@ -212,7 +216,7 @@ def test_questionnaire_conflicting_revisions_are_serialized():
                 finally:
                     finished.set()
 
-        with Session(engine) as first, ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as first:
             QuestRepository(first).lock_user(user_id)
             future = pool.submit(second_write)
             assert started.wait(2)
@@ -222,7 +226,7 @@ def test_questionnaire_conflicting_revisions_are_serialized():
                 str(uuid4()),
                 "progress",
                 {"attempt": initial["id"], "revision": 0},
-                lambda: service.progress(initial["id"], 0, "Q02", None),
+                lambda: service.progress(initial["id"], 0, next_question, None),
             )
             future.result(timeout=5)
     finally:
@@ -251,7 +255,7 @@ def test_questionnaire_concurrent_revision_and_exact_retry() -> None:
         QuestionnaireAttempt,
         QuestionnaireOperation,
     )
-    from app.questionnaire_service import QuestionnaireService
+    from app.questionnaire_service import CATALOGS, QuestionnaireService
 
     engine = create_engine(POSTGRES_URL, pool_pre_ping=True)
     email = f"questionnaire-{uuid4()}@example.test"
@@ -265,17 +269,20 @@ def test_questionnaire_concurrent_revision_and_exact_retry() -> None:
             start, _ = service.execute(
                 str(uuid4()),
                 "start",
-                {"retake": False, "catalog_version": 2},
-                lambda: service.start(False, 2),
+                {"retake": False},
+                lambda: service.start(False),
             )
             attempt_id = start["id"]
+        first_question, next_question = (
+            question["id"] for question in CATALOGS[start["catalog_version"]][:2]
+        )
         ids = [str(uuid4()), str(uuid4())]
         payload = {
             "attempt_id": attempt_id,
             "expected_revision": 0,
-            "current_question_id": "V2Q02",
+            "current_question_id": next_question,
             "answer": {
-                "question_id": "V2Q01",
+                "question_id": first_question,
                 "answer": {"status": "answered", "value": 0},
             },
         }
@@ -289,7 +296,7 @@ def test_questionnaire_concurrent_revision_and_exact_retry() -> None:
                         "progress",
                         payload,
                         lambda: service.progress(
-                            attempt_id, 0, "V2Q02", payload["answer"]
+                            attempt_id, 0, "V4Q15", payload["answer"]
                         ),
                     )
                     return result

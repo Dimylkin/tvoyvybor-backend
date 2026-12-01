@@ -1,23 +1,116 @@
+from contextlib import contextmanager
 from uuid import uuid4
 
 from test_quest_api import client as client
 from test_quest_api import headers
+
+from app.database import get_session
+from app.main import app
+from app.questionnaire_models import QuestionnaireAttempt, QuestionnaireOperation
+from app.questionnaire_service import (
+    CATALOGS,
+    INTERPRETATION_VERSIONS,
+    QuestionnaireService,
+)
 
 
 def request_id():
     return str(uuid4())
 
 
-def test_questionnaire_resume_conflicts_and_retake(client):
-    assert client.get("/questionnaire/state").status_code == 401
+def seed_historical_attempt(version, operation_id=None):
+    with contextmanager(app.dependency_overrides[get_session])() as session:
+        attempt = QuestionnaireAttempt(
+            user_id=1,
+            number=1,
+            catalog_version=version,
+            interpretation_version=INTERPRETATION_VERSIONS[version],
+            status="in_progress",
+            current_question_id=CATALOGS[version][0]["id"],
+            revision=0,
+        )
+        session.add(attempt)
+        session.flush()
+        result = QuestionnaireService(session, 1).view(attempt)
+        if operation_id is not None:
+            session.add(
+                QuestionnaireOperation(
+                    user_id=1,
+                    request_id=operation_id,
+                    operation="start",
+                    request={"retake": False},
+                    status_code=201,
+                    result=result,
+                )
+            )
+        session.commit()
+        return result
+
+
+def test_new_attempt_uses_server_catalogue_and_rejects_outdated_clients(client):
+    old = client.post(
+        "/questionnaire/attempts",
+        headers=headers(),
+        json={
+            "request_id": request_id(),
+            "catalog_version": 4,
+        },
+    )
+    assert old.status_code == 409
+    assert (
+        client.get("/questionnaire/state", headers=headers()).json()["current"] is None
+    )
+    capabilities = client.get("/questionnaire/capabilities", headers=headers()).json()
     catalog = client.get("/questionnaire/catalog", headers=headers()).json()
-    questions = catalog["questions"]
-    assert len(questions) == len({q["id"] for q in questions}) == 24
-    start = client.post(
+    payload = {"request_id": request_id()}
+    first = client.post("/questionnaire/attempts", headers=headers(), json=payload)
+    assert first.status_code == 201
+    attempt = first.json()
+    assert (
+        attempt["catalog_version"]
+        == catalog["version"]
+        == capabilities["latest_catalog_version"]
+    )
+    assert attempt["current_question_id"] == catalog["questions"][0]["id"]
+    assert attempt["completed_at"] is None
+    retry = client.post("/questionnaire/attempts", headers=headers(), json=payload)
+    assert retry.status_code == 201 and retry.json() == attempt
+    resume = client.post(
         "/questionnaire/attempts", headers=headers(), json={"request_id": request_id()}
     )
-    assert start.status_code == 201
-    attempt = start.json()
+    assert resume.status_code == 200
+    assert resume.json()["id"] == attempt["id"]
+    assert resume.json()["catalog_version"] == attempt["catalog_version"]
+    assert (
+        client.get("/questionnaire/state", headers=headers()).json()["current"]
+        == resume.json()
+    )
+
+
+def test_preexisting_start_replay_and_resume_keep_the_historical_catalogue(client):
+    original = request_id()
+    saved = seed_historical_attempt(1, operation_id=original)
+    for body in (
+        {"request_id": original},
+        {"request_id": original, "catalog_version": 1},
+    ):
+        retry = client.post("/questionnaire/attempts", headers=headers(), json=body)
+        assert retry.status_code == 201 and retry.json() == saved
+    resume = client.post(
+        "/questionnaire/attempts", headers=headers(), json={"request_id": request_id()}
+    )
+    assert resume.status_code == 200
+    assert resume.json()["id"] == saved["id"]
+    assert resume.json()["catalog_version"] == 1
+    assert resume.json()["current_question_id"] == "Q01"
+
+
+def test_questionnaire_resume_conflicts_and_retake(client):
+    assert client.get("/questionnaire/state").status_code == 401
+    catalog = client.get("/questionnaire/catalog?version=1", headers=headers()).json()
+    questions = catalog["questions"]
+    assert len(questions) == len({q["id"] for q in questions}) == 24
+    attempt = seed_historical_attempt(1)
     attempt_id = attempt["id"]
     assert (
         client.get(
@@ -85,14 +178,12 @@ def test_questionnaire_resume_conflicts_and_retake(client):
     retake = client.post(
         "/questionnaire/attempts",
         headers=headers(),
-        json={"request_id": request_id(), "retake": True, "catalog_version": 2},
+        json={"request_id": request_id(), "retake": True},
     )
     assert retake.status_code == 201
-    state = client.get(
-        "/questionnaire/state?version=2&history=true", headers=headers()
-    ).json()
+    state = client.get("/questionnaire/state?history=true", headers=headers()).json()
     assert state["current"]["id"] == retake.json()["id"]
-    assert state["current"]["catalog_version"] == 2
+    assert state["current"]["catalog_version"] == max(CATALOGS)
     assert state["last_completed"]["id"] == attempt_id
     assert state["history"][0]["catalog_version"] == 1
     assert client.get(
@@ -101,9 +192,7 @@ def test_questionnaire_resume_conflicts_and_retake(client):
 
 
 def test_invalid_and_incomplete_answers(client):
-    attempt = client.post(
-        "/questionnaire/attempts", headers=headers(), json={"request_id": request_id()}
-    ).json()
+    attempt = seed_historical_attempt(1)
     url = f"/questionnaire/attempts/{attempt['id']}"
     assert (
         client.post(
@@ -134,9 +223,7 @@ def test_invalid_and_incomplete_answers(client):
 
 
 def test_reordered_choice_retry_is_same_operation(client):
-    attempt = client.post(
-        "/questionnaire/attempts", headers=headers(), json={"request_id": request_id()}
-    ).json()
+    attempt = seed_historical_attempt(1)
     url = f"/questionnaire/attempts/{attempt['id']}/progress"
     data = {
         "request_id": request_id(),
@@ -158,13 +245,12 @@ def test_v2_attempt_validation_replay_and_legacy_client(client):
     catalogue = client.get("/questionnaire/catalog?version=2", headers=headers()).json()
     assert len(catalogue["questions"]) == 24
     assert "signals" not in catalogue["questions"][0]["alternatives"][0]
-    attempt = client.post(
-        "/questionnaire/attempts",
-        headers=headers(),
-        json={"request_id": request_id(), "catalog_version": 2},
-    ).json()
+    attempt = seed_historical_attempt(2)
     assert attempt["current_question_id"] == "V2Q01"
-    assert client.get("/questionnaire/state", headers=headers()).status_code == 409
+    assert (
+        client.get("/questionnaire/state?version=1", headers=headers()).status_code
+        == 409
+    )
     assert (
         client.get("/questionnaire/state?version=2", headers=headers()).status_code
         == 200
@@ -205,11 +291,7 @@ def test_v2_attempt_validation_replay_and_legacy_client(client):
 
 
 def test_v2_complete_history_and_survey_profile(client):
-    attempt = client.post(
-        "/questionnaire/attempts",
-        headers=headers(),
-        json={"request_id": request_id(), "catalog_version": 2},
-    ).json()
+    attempt = seed_historical_attempt(2)
     base = f"/questionnaire/attempts/{attempt['id']}"
     for i in range(1, 25):
         qid = f"V2Q{i:02}"
@@ -255,11 +337,7 @@ def test_v2_complete_history_and_survey_profile(client):
 
 
 def test_v2_answer_formats_validate_against_attempt_catalogue(client):
-    attempt = client.post(
-        "/questionnaire/attempts",
-        headers=headers(),
-        json={"request_id": request_id(), "catalog_version": 2},
-    ).json()
+    attempt = seed_historical_attempt(2)
     url = f"/questionnaire/attempts/{attempt['id']}/progress"
 
     def send(qid, answer, revision=0):

@@ -1,8 +1,9 @@
-from typing import Annotated, Any, Literal
+from dataclasses import asdict
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 from sqlalchemy.orm import Session
 
 from app.activity_profile import activity_profile
@@ -14,6 +15,8 @@ from app.attempt_service import (
     final_report,
 )
 from app.auth_api import current_user
+from app.career_profile_dtos import ActivityHistory, CareerProfile
+from app.career_profile_service import career_profile
 from app.database import get_session
 from app.models import ScenarioState, User
 from app.task_strategy import InvalidTaskConfigError, UnsupportedTaskKindError
@@ -69,34 +72,17 @@ class FinalReportDirectionOutput(BaseModel):
     reason: str
 
 
+class CareerProfileOutput(RootModel[CareerProfile]):
+    pass
+
+
 class FinalReportOutput(BaseModel):
+    career_profile: CareerProfileOutput
     event_count: int
     completed_task_count: int
     directions: list[FinalReportDirectionOutput]
     observations: list[str]
     next_steps: list[str]
-
-
-class ActivityOptionOutput(BaseModel):
-    code: str
-    label: str
-
-
-class ReflectionOutput(BaseModel):
-    response: Literal["repeat", "unsure", "not_mine"]
-    activity_code: str | None
-    barrier: Literal["difficulty", "interface", "activity"] | None
-    evidence_event_id: int | None = None
-
-
-class ActivityHistoryOutput(BaseModel):
-    quest_id: int
-    title: str
-    status: str
-    published: bool
-    activities: list[ActivityOptionOutput]
-    reflection: ReflectionOutput | None
-    legacy_reaction: str | None
 
 
 class ActivityEvidenceOutput(BaseModel):
@@ -148,7 +134,7 @@ class ActivityLearningOutput(BaseModel):
 
 
 class ActivityProfileOutput(BaseModel):
-    career_profile: dict[str, Any]
+    career_profile: CareerProfileOutput
     event_count: int
     performance_score: int
     preliminary: bool
@@ -157,7 +143,7 @@ class ActivityProfileOutput(BaseModel):
     learning: list[ActivityLearningOutput]
     additional: tuple[str, str] | None
     observations: int
-    history: list[ActivityHistoryOutput]
+    history: list[ActivityHistory]
     insights: list[ActivityInsightOutput]
     next_step: ActivityStepOutput | None
     main_observation: MainObservationOutput | None
@@ -223,10 +209,17 @@ def achievements(session: SessionDep, user: UserDep) -> list[AchievementOutput]:
 
 @router.get("/final-report", response_model=FinalReportOutput)
 def get_final_report(session: SessionDep, user: UserDep) -> FinalReportOutput:
-    report = final_report(AttemptRepository(session).events_with_directions(user.id))
+    events = AttemptRepository(session).events_with_directions(user.id)
+    report = final_report(events)
+    career = load_activity_profile(session, user.id).career_profile
+    completed_legacy_tasks = sum(
+        event.source == "task_completed" for event, _ in events
+    )
     return FinalReportOutput(
+        career_profile=career,
         event_count=report.event_count,
-        completed_task_count=report.completed_task_count,
+        completed_task_count=completed_legacy_tasks
+        + career.root.practice_readiness["completed_quests"],
         directions=[
             FinalReportDirectionOutput(
                 direction_id=item.direction_id,
@@ -241,11 +234,17 @@ def get_final_report(session: SessionDep, user: UserDep) -> FinalReportOutput:
     )
 
 
-@router.get("/activity-profile", response_model=ActivityProfileOutput)
-def get_activity_profile(session: SessionDep, user: UserDep) -> dict:
-    """Return explainable activity interests from both new and legacy gameplay."""
-    from app.career_profile_service import career_profile
+def load_activity_profile(session: Session, user_id: int) -> ActivityProfileOutput:
+    result = activity_profile(session, user_id)
+    return ActivityProfileOutput(
+        **result,
+        career_profile=CareerProfileOutput.model_validate(
+            asdict(career_profile(session, user_id, result["history"]))
+        ),
+    )
 
-    result = activity_profile(session, user.id)
-    result["career_profile"] = career_profile(session, user.id, result)
-    return result
+
+@router.get("/activity-profile", response_model=ActivityProfileOutput)
+def get_activity_profile(session: SessionDep, user: UserDep) -> ActivityProfileOutput:
+    """Return explainable activity interests from both new and legacy gameplay."""
+    return load_activity_profile(session, user.id)

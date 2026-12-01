@@ -2,13 +2,19 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 from sqlalchemy.orm import Session
 
 from app.auth_api import current_user
 from app.database import get_session
 from app.models import User
 from app.questionnaire_catalog import CATALOG_VERSION
+from app.questionnaire_dtos import (
+    QuestionnaireAttemptView,
+    QuestionnaireQuestion,
+    QuestionnaireResult,
+    QuestionnaireState,
+)
 from app.questionnaire_service import (
     CATALOGS,
     LATEST_CATALOG_VERSION,
@@ -28,7 +34,7 @@ class Input(BaseModel):
 
 class Start(Input):
     retake: bool = False
-    catalog_version: int = 1
+    catalog_version: int | None = None
 
 
 class AnswerUpdate(BaseModel):
@@ -47,23 +53,51 @@ class Complete(Input):
     expected_revision: int = Field(ge=0)
 
 
-@router.get("/catalog")
-def catalog(user: UserDep, version: int = CATALOG_VERSION):
+class CatalogOutput(BaseModel):
+    version: int
+    questions: list[QuestionnaireQuestion]
+
+
+class CapabilitiesOutput(BaseModel):
+    latest_catalog_version: int
+
+
+class AttemptOutput(RootModel[QuestionnaireAttemptView]):
+    pass
+
+
+class StateOutput(RootModel[QuestionnaireState]):
+    pass
+
+
+class ResultOutput(RootModel[QuestionnaireResult]):
+    pass
+
+
+@router.get("/catalog", response_model=CatalogOutput)
+def catalog(user: UserDep, version: int = LATEST_CATALOG_VERSION):
     if version not in CATALOGS:
         raise HTTPException(404, "Каталог не найден")
     return {
         "version": version,
-        "questions": public_catalog(version) if version != 1 else CATALOGS[1],
+        "questions": public_catalog(version)
+        if version != CATALOG_VERSION
+        else CATALOGS[CATALOG_VERSION],
     }
 
 
-@router.get("/capabilities")
+@router.get("/capabilities", response_model=CapabilitiesOutput)
 def capabilities(user: UserDep):
     return {"latest_catalog_version": LATEST_CATALOG_VERSION}
 
 
-@router.get("/state")
-def state(session: SessionDep, user: UserDep, version: int = 1, history: bool = False):
+@router.get("/state", response_model=StateOutput)
+def state(
+    session: SessionDep,
+    user: UserDep,
+    version: int = LATEST_CATALOG_VERSION,
+    history: bool = False,
+):
     if version not in CATALOGS:
         raise HTTPException(404, "Каталог не найден")
     result = QuestionnaireService(session, user.id).state(history)
@@ -78,11 +112,16 @@ def execute(service, data, operation, payload, callback, response):
     return result
 
 
-@router.post("/attempts")
+@router.post(
+    "/attempts",
+    response_model=AttemptOutput,
+    status_code=201,
+    responses={200: {"model": AttemptOutput}},
+)
 def start(data: Start, response: Response, session: SessionDep, user: UserDep):
     service = QuestionnaireService(session, user.id)
     payload = {"retake": data.retake}
-    if data.catalog_version != 1:
+    if data.catalog_version not in (None, CATALOG_VERSION):
         payload["catalog_version"] = data.catalog_version
     return execute(
         service,
@@ -94,7 +133,7 @@ def start(data: Start, response: Response, session: SessionDep, user: UserDep):
     )
 
 
-@router.put("/attempts/{attempt_id}/progress")
+@router.put("/attempts/{attempt_id}/progress", response_model=AttemptOutput)
 def progress(
     attempt_id: int,
     data: Progress,
@@ -134,7 +173,7 @@ def progress(
     )
 
 
-@router.post("/attempts/{attempt_id}/complete")
+@router.post("/attempts/{attempt_id}/complete", response_model=AttemptOutput)
 def complete(
     attempt_id: int,
     data: Complete,
@@ -154,6 +193,6 @@ def complete(
     )
 
 
-@router.get("/attempts/{attempt_id}/results")
+@router.get("/attempts/{attempt_id}/results", response_model=ResultOutput)
 def results(attempt_id: int, session: SessionDep, user: UserDep):
     return QuestionnaireService(session, user.id).results(attempt_id)

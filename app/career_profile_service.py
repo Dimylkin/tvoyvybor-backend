@@ -4,8 +4,21 @@ from collections import defaultdict
 from datetime import UTC, datetime
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.activity_profile import EXERCISES, LABELS, observed
+from app.career_profile_dtos import (
+    ActivityHistory,
+    CareerCard,
+    CareerDirection,
+    CareerProfile,
+    Comparison,
+    NextStep,
+    Observation,
+    PracticeDirection,
+    PracticeReadiness,
+    RatingTrait,
+)
 from app.career_profile_rules import (
     DIRECTION_BY_KIND,
     DIRECTIONS,
@@ -19,6 +32,7 @@ from app.career_profile_rules import (
 )
 from app.quest_models import PlayerQuest, QuestDefinition, QuestEvent
 from app.quest_service import QuestService
+from app.questionnaire_dtos import Answer, QuestionEvidence, QuestionnaireQuestion
 from app.questionnaire_interpretation_v2 import interpret
 from app.questionnaire_service import CATALOGS, QuestionnaireService, signals
 
@@ -98,7 +112,9 @@ CAREER_DETAILS = {
 }
 
 
-def career_profile(session, user_id, old_profile):
+def career_profile(
+    session: Session, user_id: int, history: list[ActivityHistory]
+) -> CareerProfile:
     questionnaire = QuestionnaireService(session, user_id)
     state = questionnaire.state()
     completed = state["last_completed"]
@@ -197,7 +213,7 @@ def career_profile(session, user_id, old_profile):
     per_quest = defaultdict(lambda: defaultdict(list))
     evidence = defaultdict(list)
     rated_quests = set()
-    observations = []
+    observations: list[Observation] = []
     survey_time = (
         as_utc(datetime.fromisoformat(completed["completed_at"])) if completed else None
     )
@@ -219,7 +235,7 @@ def career_profile(session, user_id, old_profile):
             if survey_time is not None
             else None
         )
-        observation = {
+        observation: Observation = {
             **item,
             "quest_id": quest_id,
             "kind": kind,
@@ -238,7 +254,7 @@ def career_profile(session, user_id, old_profile):
         / len(groups)
         for trait, groups in per_quest.items()
     }
-    traits = {}
+    traits: dict[str, RatingTrait] = {}
     for trait in sorted(set(survey) | set(game)):
         q, g = survey.get(trait), game.get(trait)
         value = g if g is not None else q
@@ -266,39 +282,48 @@ def career_profile(session, user_id, old_profile):
         if players[qid].status in ("active", "completed")
     }
     all_completed = bool(professional) and professional.keys() == completed_quests
-    directions, leaders, conclusion = practice(
+    practice_directions, leaders, conclusion = practice(
         observations, attempted_kinds, contexts, all_completed=all_completed
     )
-    readiness = {
+    readiness: PracticeReadiness = {
         "ready": all_completed
-        and all(direction["sufficient"] for direction in directions),
+        and all(direction["sufficient"] for direction in practice_directions),
         "total_quests": len(professional),
         "completed_quests": len(completed_quests),
         "rated_quests": len(rated_quests),
     }
-    for direction in directions:
-        direction["quests"] = [
-            {
-                "id": q.id,
-                "title": q.title,
-                "kind": q.availability_config["kind"],
-                "completed": q.id in completed_quests,
-                "rated": q.id in rated_quests,
-            }
-            for q in professional.values()
-            if DIRECTION_BY_KIND[q.availability_config["kind"]] == direction["code"]
-        ]
+    directions: list[CareerDirection] = []
+    for direction in practice_directions:
         items = [o for trial in direction["trials"] for o in trial["observations"]]
-        direction["repeat_support"] = any(
-            repeat.get(o["quest_id"]) is True and o["rating"] >= 4 for o in items
+        comparison = compare_direction(direction)
+        directions.append(
+            {
+                **direction,
+                "quests": [
+                    {
+                        "id": q.id,
+                        "title": q.title,
+                        "kind": q.availability_config["kind"],
+                        "completed": q.id in completed_quests,
+                        "rated": q.id in rated_quests,
+                    }
+                    for q in professional.values()
+                    if DIRECTION_BY_KIND[q.availability_config["kind"]]
+                    == direction["code"]
+                ],
+                "repeat_support": any(
+                    repeat.get(o["quest_id"]) is True and o["rating"] >= 4
+                    for o in items
+                ),
+                "mixed_repeat": any(
+                    (repeat.get(o["quest_id"]) is False and o["rating"] >= 4)
+                    or (repeat.get(o["quest_id"]) is True and o["rating"] <= 2)
+                    for o in items
+                ),
+                "comparison": comparison,
+                "divergent": "divergent" in comparison.values(),
+            }
         )
-        direction["mixed_repeat"] = any(
-            (repeat.get(o["quest_id"]) is False and o["rating"] >= 4)
-            or (repeat.get(o["quest_id"]) is True and o["rating"] <= 2)
-            for o in items
-        )
-        direction["comparison"] = compare_direction(direction)
-        direction["divergent"] = "divergent" in direction["comparison"].values()
     question_evidence = survey_evidence(
         questions, completed["answers"] if completed else {}
     )
@@ -329,31 +354,33 @@ def career_profile(session, user_id, old_profile):
     next_step = recommend_quest(
         session, user_id, directions, quests, professional, players
     )
-    return {
-        "version": 3,
-        "status": "empty"
+    if next_step is None and readiness["ready"]:
+        next_step = recommend_exercise(directions, leaders)
+    return CareerProfile(
+        version=3,
+        status="empty"
         if conclusion == "empty"
         else "established"
-        if conclusion in ("leaders", "weak", "no_clear_direction")
+        if readiness["ready"]
         else "preliminary",
-        "conclusion": conclusion,
-        "survey_contexts": contexts,
-        "survey_available": completed is not None,
-        "survey_results": survey_result,
-        "practice_readiness": readiness,
-        "rated_quests": len(rated_quests),
-        "questionnaire": state,
-        "traits": traits,
-        "directions": directions,
-        "leaders": leaders,
-        "careers": cards,
-        "history": old_profile["history"],
-        "reflections": [
+        conclusion=conclusion,
+        survey_contexts=contexts,
+        survey_available=completed is not None,
+        survey_results=survey_result,
+        practice_readiness=readiness,
+        rated_quests=len(rated_quests),
+        questionnaire=state,
+        traits=traits,
+        directions=directions,
+        leaders=leaders,
+        careers=cards,
+        history=history,
+        reflections=[
             {"quest_id": qid, "code": code, **item}
             for (qid, code), item in latest.items()
         ],
-        "repeat": repeat,
-        "next_step": next_step
+        repeat=repeat,
+        next_step=next_step
         or {
             "quest_id": None,
             "title": "Небольшая самостоятельная проба",
@@ -361,7 +388,7 @@ def career_profile(session, user_id, old_profile):
                 "Выбери интересную задачу, измени один вариант и сравни результат."
             ),
         },
-    }
+    )
 
 
 def as_utc(value):
@@ -369,8 +396,8 @@ def as_utc(value):
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
-def compare_direction(direction):
-    comparisons = {}
+def compare_direction(direction: PracticeDirection) -> dict[str, Comparison]:
+    comparisons: dict[str, Comparison] = {}
     for context, survey in direction["questionnaire"].items():
         trials = direction["trials"]
         if context in ANALYTICS_CONTEXTS.values():
@@ -379,12 +406,17 @@ def compare_direction(direction):
                 for trial in trials
                 if ANALYTICS_CONTEXTS.get(trial["kind"]) == context
             ]
-        score = trials[0]["score"] if len(trials) == 1 else direction["score"]
         ratings = [o["rating"] for trial in trials for o in trial["observations"]]
+        sufficient = direction["sufficient"]
+        score = direction["score"]
+        if context in ANALYTICS_CONTEXTS.values():
+            (trial,) = trials
+            sufficient = trial["has_main_rating"] and len(ratings) >= 2
+            score = trial["score"]
         label = survey["label"]
         if label == "mixed":
             comparison = "mixed"
-        elif not direction["sufficient"] or score is None or label == "insufficient":
+        elif not sufficient or score is None or label == "insufficient":
             comparison = "insufficient"
         elif (label == "positive" and score <= LOW_PRACTICE) or (
             label in ("weak", "relative") and score >= STRONG_PRACTICE
@@ -402,8 +434,10 @@ def compare_direction(direction):
     return comparisons
 
 
-def survey_evidence(questions, answers):
-    evidence = {}
+def survey_evidence(
+    questions: list[QuestionnaireQuestion], answers: dict[str, Answer]
+) -> dict[str, QuestionEvidence]:
+    evidence: dict[str, QuestionEvidence] = {}
     for question in questions:
         qid = question["id"]
         answer = answers.get(qid)
@@ -446,7 +480,7 @@ def make_card(
     confirmed=False,
     score=None,
     coverage=0,
-):
+) -> CareerCard:
     distinct_quests = {o["quest_id"] for o in observations}
     if observations and questions:
         basis = "combined"
@@ -482,7 +516,7 @@ def career_cards(
     survey_result,
     question_evidence,
     completed_quests,
-):
+) -> list[CareerCard]:
     cards = []
     absolute = survey_result["absolute"] if survey_result else {}
     by_direction = {direction["code"]: direction for direction in directions}
@@ -626,7 +660,14 @@ def adjacent_cards(observations, survey_result, question_evidence):
         yield {**card, "source_ids": sorted((a, b))}
 
 
-def recommend_quest(session, user_id, directions, quests, professional, players):
+def recommend_quest(
+    session: Session,
+    user_id: int,
+    directions: list[CareerDirection],
+    quests: dict[int, QuestDefinition],
+    professional: dict[int, QuestDefinition],
+    players: dict[int, PlayerQuest],
+) -> NextStep | None:
     service = QuestService(session, user_id)
     busy_mentors = {
         quests[qid].giver_npc_id
@@ -635,8 +676,8 @@ def recommend_quest(session, user_id, directions, quests, professional, players)
         and quests[qid].category == "professional"
         and player.status == "active"
     }
-    candidates = []
-    alternatives = []
+    candidates: list[tuple[tuple[int, bool, bool, int, int], NextStep]] = []
+    alternatives: list[tuple[tuple[int, int, str], NextStep]] = []
     for direction in directions:
         for trial in direction["trials"]:
             kind = trial["kind"]
@@ -750,3 +791,32 @@ def recommend_quest(session, user_id, directions, quests, professional, players)
         if alternatives
         else None
     )
+
+
+def recommend_exercise(
+    directions: list[CareerDirection], leaders: list[str]
+) -> NextStep | None:
+    candidates = []
+    for direction in directions:
+        if leaders and direction["code"] not in leaders:
+            continue
+        observations: dict[str, list[Observation]] = defaultdict(list)
+        for trial in direction["trials"]:
+            for item in trial["observations"]:
+                observations[item["code"]].append(item)
+        for code, items in observations.items():
+            score = quest_weighted_mean(items)
+            if score is not None and score >= STRONG_PRACTICE:
+                quests = {item["quest_id"] for item in items if item["rating"] >= 4}
+                if quests:
+                    candidates.append((-score, -len(quests), code))
+    if not candidates:
+        return None
+    _, _, action = min(candidates)
+    return {
+        "quest_id": None,
+        "title": "Небольшая самостоятельная проба",
+        "explanation": (
+            f"В пробах тебе понравилось {LABELS[action].lower()}. {EXERCISES[action]}"
+        ),
+    }

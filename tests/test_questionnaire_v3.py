@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from test_quest_api import client as client
 from test_quest_api import headers
+from test_questionnaire import seed_historical_attempt
 
 from app.questionnaire_catalog_v2 import QUESTIONS_V2
 from app.questionnaire_catalog_v3 import QUESTIONS_V3
@@ -40,11 +41,7 @@ def test_v3_interpretation_matches_v2_for_equivalent_answers():
 
 
 def test_v3_rejects_removed_answers_and_preserves_old_drafts(client):
-    attempt = client.post(
-        "/questionnaire/attempts",
-        headers=headers(),
-        json={"request_id": str(uuid4()), "catalog_version": 3},
-    ).json()
+    attempt = seed_historical_attempt(3)
     assert attempt["current_question_id"] == "V3Q01"
     assert (
         client.get("/questionnaire/state?version=2", headers=headers()).status_code

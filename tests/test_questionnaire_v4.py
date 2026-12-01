@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from test_quest_api import client as client
 from test_quest_api import headers
+from test_questionnaire import seed_historical_attempt
 
 from app.career_profile_rules import practice, survey_contexts
 from app.questionnaire_catalog_v4 import QUESTIONS_V4, QUESTIONS_V5
@@ -132,11 +133,7 @@ def test_completed_v4_is_interpreted_and_retake_keeps_latest_result(client):
     def request():
         return str(uuid4())
 
-    attempt = client.post(
-        "/questionnaire/attempts",
-        headers=headers(),
-        json={"request_id": request(), "catalog_version": 4},
-    ).json()
+    attempt = seed_historical_attempt(4)
     base = f"/questionnaire/attempts/{attempt['id']}"
     for revision, question in enumerate(QUESTIONS_V4):
         qid = question["id"]
@@ -185,13 +182,13 @@ def test_completed_v4_is_interpreted_and_retake_keeps_latest_result(client):
     retake = client.post(
         "/questionnaire/attempts",
         headers=headers(),
-        json={"request_id": request(), "retake": True, "catalog_version": 4},
+        json={"request_id": request(), "retake": True},
     )
     assert retake.status_code == 201 and retake.json()["current_question_id"] == "V4Q01"
     assert (
-        client.get(
-            "/questionnaire/state?version=4&history=true", headers=headers()
-        ).json()["last_completed"]["id"]
+        client.get("/questionnaire/state?history=true", headers=headers()).json()[
+            "last_completed"
+        ]["id"]
         == attempt["id"]
     )
 
@@ -200,10 +197,10 @@ def test_qa_evidence_can_produce_an_adjacent_recommendation(client):
     attempt = client.post(
         "/questionnaire/attempts",
         headers=headers(),
-        json={"request_id": str(uuid4()), "catalog_version": 4},
+        json={"request_id": str(uuid4()), "catalog_version": 5},
     ).json()
     base = f"/questionnaire/attempts/{attempt['id']}"
-    for revision, question in enumerate(QUESTIONS_V4):
+    for revision, question in enumerate(QUESTIONS_V5):
         qid = question["id"]
         value = (
             answered(2)

@@ -5,6 +5,7 @@ from test_minigames import action, solve, start
 from test_minigames import games as games
 from test_quest_api import client as client
 from test_quest_api import headers
+from test_questionnaire import seed_historical_attempt
 
 
 def profile(client):
@@ -441,9 +442,7 @@ def test_career_profile_combines_only_completed_questionnaire_with_explicit_rati
     )
     initial = profile(games)["career_profile"]
     assert initial["traits"]["investigation"]["value"] == 1
-    attempt = games.post(
-        "/questionnaire/attempts", headers=headers(), json={"request_id": str(uuid4())}
-    ).json()
+    attempt = seed_historical_attempt(1)
     for index in range(1, 25):
         question_id = f"Q{index:02}"
         answer = (
@@ -497,9 +496,7 @@ def test_each_game_exposes_confirmed_actions_for_ratings(games, kind):
 
 
 def test_next_step_respects_ranked_direction_and_mentor_availability(games):
-    attempt = games.post(
-        "/questionnaire/attempts", headers=headers(), json={"request_id": str(uuid4())}
-    ).json()
+    attempt = seed_historical_attempt(1)
     for index in range(1, 25):
         question = f"Q{index:02}"
         answer = (
@@ -798,3 +795,213 @@ def test_additional_published_probe_counts_towards_readiness(games):
     assert updated["status"] == "preliminary"
     assert updated["next_step"]["quest_id"] == extra.id
     generator.close()
+
+
+def finish_game(client, quest_id, *, legacy_reaction=False):
+    for line in ("1", "2"):
+        assert (
+            action(client, quest_id, "dialogue-line", line, "debrief").status_code
+            == 200
+        )
+    assert action(client, quest_id, "report").status_code == 200
+    # The final report must count a historical reaction and its completed quest once.
+    if legacy_reaction:
+        assert action(client, quest_id, "react", "interesting").status_code == 200
+    else:
+        assert action(client, quest_id, "finish").status_code == 200
+
+
+def rate_game(client, quest_id, rating):
+    history = next(
+        item for item in profile(client)["history"] if item["quest_id"] == quest_id
+    )
+    result = client.put(
+        f"/quests/{quest_id}/reflection-v2",
+        headers=headers(),
+        json={
+            "request_id": str(uuid4()),
+            "changes": [
+                {"code": activity["code"], "rating": rating}
+                for activity in history["activities"]
+            ],
+        },
+    )
+    assert result.status_code == 200, result.text
+
+
+def verify_practice_report(client, quest_count):
+    report = client.get("/final-report", headers=headers())
+    assert report.status_code == 200, report.text
+    result = report.json()
+    career = profile(client)["career_profile"]
+    assert result["completed_task_count"] == quest_count
+    assert result["career_profile"] == career
+    assert career["practice_readiness"]["completed_quests"] == quest_count
+    return career
+
+
+def test_final_report_updates_after_six_trials_and_rating_change(games):
+    ratings = {
+        "diagnosis": 5,
+        "code": 5,
+        "responsive": 4,
+        "ux": 4,
+        "interview": 4,
+        "data": 4,
+    }
+    quests = {}
+    for index, (kind, rating) in enumerate(ratings.items(), start=1):
+        quest_id = start(games, kind)
+        quests[kind] = quest_id
+        solve(games, quest_id, kind)
+        finish_game(games, quest_id, legacy_reaction=kind == "diagnosis")
+        rate_game(games, quest_id, rating)
+        career = verify_practice_report(games, index)
+        assert career["practice_readiness"]["ready"] is (index == 6)
+    assert career["survey_available"] is False
+    assert career["leaders"] == ["backend"]
+    assert [direction["score"] for direction in career["directions"]] == [5, 4, 4]
+    assert "работать над кодом" in career["next_step"]["explanation"]
+    assert "функцию расчёта скидки" in career["next_step"]["explanation"]
+    assert career["next_step"]["quest_id"] is None
+
+    rate_game(games, quests["data"], 5)
+    rate_game(games, quests["code"], 2)
+    edited = verify_practice_report(games, 6)
+    assert edited["leaders"] == ["analytics"]
+    assert [direction["score"] for direction in edited["directions"]] == [3.5, 4, 4.5]
+    assert "исследовать данные" in edited["next_step"]["explanation"]
+    assert "две группы" in edited["next_step"]["explanation"]
+    assert edited["next_step"]["quest_id"] is None
+
+    isolated = games.get("/final-report", headers=headers(2)).json()
+    assert isolated["completed_task_count"] == 0
+    assert isolated["career_profile"]["leaders"] == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "scale", "context", "other_context"),
+    [
+        ("data", "V4Q23", "D", "R"),
+        ("interview", "V4Q24", "R", "D"),
+    ],
+)
+def test_analytics_context_compares_before_other_trial_is_rated(
+    games, kind, scale, context, other_context
+):
+    questions = games.get("/questionnaire/catalog", headers=headers()).json()[
+        "questions"
+    ]
+    attempt = games.post(
+        "/questionnaire/attempts", headers=headers(), json={"request_id": str(uuid4())}
+    ).json()
+    base = f"/questionnaire/attempts/{attempt['id']}"
+    for revision, question in enumerate(questions):
+        qid = question["id"]
+        saved = games.put(
+            base + "/progress",
+            headers=headers(),
+            json={
+                "request_id": str(uuid4()),
+                "expected_revision": revision,
+                "current_question_id": qid,
+                "answer": {
+                    "question_id": qid,
+                    "answer": {"status": "answered", "value": 5}
+                    if qid == scale
+                    else {"status": "skipped"},
+                },
+            },
+        )
+        assert saved.status_code == 200, saved.text
+    assert (
+        games.post(
+            base + "/complete",
+            headers=headers(),
+            json={
+                "request_id": str(uuid4()),
+                "expected_revision": len(questions),
+            },
+        ).status_code
+        == 200
+    )
+    quest_id = start(games, kind)
+    solve(games, quest_id, kind)
+    first = games.put(
+        f"/quests/{quest_id}/reflection-v2",
+        headers=headers(),
+        json={
+            "request_id": str(uuid4()),
+            "changes": [
+                {"code": "data" if kind == "data" else "requirements", "rating": 2}
+            ],
+        },
+    )
+    assert first.status_code == 200, first.text
+    partial = verify_practice_report(games, 0)
+    analytics = next(d for d in partial["directions"] if d["code"] == "analytics")
+    assert analytics["comparison"][context] == "insufficient"
+
+    rate_game(games, quest_id, 2)
+    career = verify_practice_report(games, 0)
+    analytics = next(
+        item for item in career["directions"] if item["code"] == "analytics"
+    )
+    assert analytics["comparison"] == {
+        context: "divergent",
+        other_context: "insufficient",
+    }
+    assert analytics["divergent"] is True
+    assert analytics["sufficient"] is False
+    assert career["leaders"] == [] and career["status"] == "preliminary"
+
+
+def test_profile_and_questionnaire_openapi_describe_required_nullable_fields(games):
+    schema = games.get("/openapi.json").json()
+
+    def resolve(model):
+        while "$ref" in model:
+            model = schema["components"]["schemas"][model["$ref"].rsplit("/", 1)[-1]]
+        return model
+
+    def response(path):
+        return resolve(
+            schema["paths"][path]["get"]["responses"]["200"]["content"][
+                "application/json"
+            ]["schema"]
+        )
+
+    def nullable_required(model, field):
+        assert field in model["required"]
+        return model["properties"][field]["anyOf"]
+
+    activity = response("/activity-profile")
+    report = response("/final-report")
+    assert (
+        activity["properties"]["career_profile"]
+        == report["properties"]["career_profile"]
+    )
+    career = resolve(activity["properties"]["career_profile"])
+    direction = resolve(career["properties"]["directions"]["items"])
+    assert any(
+        item.get("type") == "null" for item in nullable_required(direction, "score")
+    )
+    assert {"trials", "comparison", "quests"} <= set(direction["required"])
+    assert any(
+        item.get("type") == "null"
+        for item in nullable_required(career, "survey_results")
+    )
+
+    state = response("/questionnaire/state")
+    assert "history" not in state["required"]
+    attempt_ref, null = nullable_required(state, "current")
+    assert null["type"] == "null"
+    attempt = resolve(attempt_ref)
+    assert any(
+        item.get("type") == "null"
+        for item in nullable_required(attempt, "completed_at")
+    )
+    assert "answers" in attempt["required"]
+    result = response("/questionnaire/attempts/{attempt_id}/results")
+    assert "catalog" in result["required"]
+    assert "summary" in result["properties"]

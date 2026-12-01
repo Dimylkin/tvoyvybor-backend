@@ -1,9 +1,11 @@
 """Persistence and concurrency rules for questionnaire attempts."""
 
 from collections import defaultdict
+from collections.abc import Callable
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.career_profile_rules import survey_contexts
 from app.models import User
@@ -14,6 +16,15 @@ from app.questionnaire_catalog import (
 from app.questionnaire_catalog_v2 import QUESTIONS_V2
 from app.questionnaire_catalog_v3 import QUESTIONS_V3
 from app.questionnaire_catalog_v4 import QUESTIONS_V4, QUESTIONS_V5
+from app.questionnaire_dtos import (
+    Answer,
+    AnswerChange,
+    AttemptSummary,
+    QuestionnaireAttemptView,
+    QuestionnaireQuestion,
+    QuestionnaireResult,
+    QuestionnaireState,
+)
 from app.questionnaire_interpretation_v2 import interpret
 from app.questionnaire_models import (
     QuestionnaireAnswer,
@@ -33,7 +44,7 @@ INTERPRETATION_VERSIONS = {1: 1, 2: 2, 3: 2, 4: 3, 5: 4}
 LATEST_CATALOG_VERSION = max(CATALOGS)
 
 
-def validate_answer(question_id, answer, version=1):
+def validate_answer(question_id: str, answer: dict, version: int = 1) -> Answer:
     question = next((q for q in CATALOGS[version] if q["id"] == question_id), None)
     if (
         not question
@@ -73,7 +84,7 @@ def validate_answer(question_id, answer, version=1):
     return {"status": status, "value": value}
 
 
-def signals(answers):
+def signals(answers: dict[str, Answer]) -> dict[str, float]:
     values = defaultdict(list)
     for question_id, answer in answers.items():
         if answer["status"] != "answered":
@@ -96,11 +107,11 @@ def signals(answers):
 
 
 class QuestionnaireService:
-    def __init__(self, session, user_id):
+    def __init__(self, session: Session, user_id: int):
         self.session = session
         self.user_id = user_id
 
-    def attempts(self):
+    def attempts(self) -> list[QuestionnaireAttempt]:
         return list(
             self.session.scalars(
                 select(QuestionnaireAttempt)
@@ -109,7 +120,7 @@ class QuestionnaireService:
             )
         )
 
-    def get(self, attempt_id):
+    def get(self, attempt_id: int) -> QuestionnaireAttempt:
         attempt = self.session.scalar(
             select(QuestionnaireAttempt).where(
                 QuestionnaireAttempt.id == attempt_id,
@@ -120,7 +131,7 @@ class QuestionnaireService:
             raise HTTPException(404, "Попытка не найдена")
         return attempt
 
-    def answers(self, attempt):
+    def answers(self, attempt: QuestionnaireAttempt) -> dict[str, Answer]:
         return {
             row.question_id: row.answer
             for row in self.session.scalars(
@@ -130,27 +141,33 @@ class QuestionnaireService:
             )
         }
 
-    def view(self, attempt):
+    @staticmethod
+    def attempt_summary(attempt: QuestionnaireAttempt) -> AttemptSummary:
         return {
             "id": attempt.id,
             "number": attempt.number,
             "catalog_version": attempt.catalog_version,
             "interpretation_version": attempt.interpretation_version,
-            "status": attempt.status,
-            "current_question_id": attempt.current_question_id,
-            "revision": attempt.revision,
             "started_at": attempt.started_at.isoformat(),
             "completed_at": attempt.completed_at.isoformat()
             if attempt.completed_at
             else None,
+        }
+
+    def view(self, attempt: QuestionnaireAttempt) -> QuestionnaireAttemptView:
+        return {
+            **self.attempt_summary(attempt),
+            "status": attempt.status,
+            "current_question_id": attempt.current_question_id,
+            "revision": attempt.revision,
             "answers": self.answers(attempt),
         }
 
-    def state(self, history=False):
+    def state(self, history: bool = False) -> QuestionnaireState:
         attempts = self.attempts()
         current = next((a for a in attempts if a.status == "in_progress"), None)
         completed = next((a for a in attempts if a.status == "completed"), None)
-        result = {
+        result: QuestionnaireState = {
             "status": "in_progress"
             if current
             else "completed"
@@ -161,25 +178,17 @@ class QuestionnaireService:
         }
         if history:
             result["history"] = [
-                {
-                    key: value
-                    for key, value in self.view(a).items()
-                    if key
-                    in (
-                        "id",
-                        "number",
-                        "catalog_version",
-                        "interpretation_version",
-                        "started_at",
-                        "completed_at",
-                    )
-                }
-                for a in attempts
-                if a.status == "completed"
+                self.attempt_summary(a) for a in attempts if a.status == "completed"
             ]
         return result
 
-    def execute(self, request_id, operation, request, callback):
+    def execute(
+        self,
+        request_id: str,
+        operation: str,
+        request: dict,
+        callback: Callable[[], tuple[QuestionnaireAttemptView, int]],
+    ) -> tuple[QuestionnaireAttemptView, int]:
         self.session.execute(
             select(User.id).where(User.id == self.user_id).with_for_update()
         ).scalar_one()
@@ -207,17 +216,22 @@ class QuestionnaireService:
         self.session.commit()
         return result, code
 
-    def start(self, retake, version=1):
-        if version not in CATALOGS:
+    def start(
+        self, retake: bool, client_version: int | None = None
+    ) -> tuple[QuestionnaireAttemptView, int]:
+        if client_version is not None and client_version not in CATALOGS:
             raise HTTPException(404, "Каталог не найден")
         attempts = self.attempts()
         current = next((a for a in attempts if a.status == "in_progress"), None)
         if current:
-            if current.catalog_version > version:
+            if client_version is not None and current.catalog_version > client_version:
                 raise HTTPException(409, "Обновите приложение, чтобы продолжить опрос")
             return self.view(current), 200
         if attempts and not retake:
             raise HTTPException(409, "Для повторного прохождения подтвердите начало")
+        version = LATEST_CATALOG_VERSION
+        if client_version is not None and client_version < version:
+            raise HTTPException(409, "Обновите приложение, чтобы начать опрос")
         attempt = QuestionnaireAttempt(
             user_id=self.user_id,
             number=(attempts[0].number + 1 if attempts else 1),
@@ -231,7 +245,13 @@ class QuestionnaireService:
         self.session.flush()
         return self.view(attempt), 201
 
-    def progress(self, attempt_id, revision, current_question_id, update):
+    def progress(
+        self,
+        attempt_id: int,
+        revision: int,
+        current_question_id: str,
+        update: AnswerChange | None,
+    ) -> tuple[QuestionnaireAttemptView, int]:
         attempt = self.get(attempt_id)
         self.check_revision(attempt, revision)
         questions = CATALOGS[attempt.catalog_version]
@@ -260,7 +280,9 @@ class QuestionnaireService:
         self.session.flush()
         return self.view(attempt), 200
 
-    def complete(self, attempt_id, revision):
+    def complete(
+        self, attempt_id: int, revision: int
+    ) -> tuple[QuestionnaireAttemptView, int]:
         attempt = self.get(attempt_id)
         self.check_revision(attempt, revision)
         if set(self.answers(attempt)) != {
@@ -278,13 +300,14 @@ class QuestionnaireService:
         if attempt.status != "in_progress" or attempt.revision != revision:
             raise HTTPException(409, "Состояние опроса изменилось; обновите страницу")
 
-    def results(self, attempt_id):
+    def results(self, attempt_id: int) -> QuestionnaireResult:
         attempt = self.get(attempt_id)
         if attempt.status != "completed":
             raise HTTPException(409, "Опрос ещё не завершён")
-        answers = self.answers(attempt)
-        result = {
-            **self.view(attempt),
+        view = self.view(attempt)
+        answers = view["answers"]
+        result: QuestionnaireResult = {
+            **view,
             "catalog": public_catalog(attempt.catalog_version),
         }
         if attempt.catalog_version == 1:
@@ -299,7 +322,7 @@ class QuestionnaireService:
         return result
 
 
-def public_catalog(version):
+def public_catalog(version: int) -> list[QuestionnaireQuestion]:
     def public(value):
         if isinstance(value, dict):
             return {k: public(v) for k, v in value.items() if k != "signals"}

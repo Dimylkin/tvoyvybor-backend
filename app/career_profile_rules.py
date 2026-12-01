@@ -3,6 +3,9 @@
 from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 
+from app.career_profile_dtos import Conclusion, Observation, PracticeDirection
+from app.questionnaire_dtos import StructuredResults, SurveyContext
+
 DIRECTIONS = {
     "backend": (
         "Backend",
@@ -27,10 +30,12 @@ def rounded(value):
     return float(Decimal(str(value)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
-def survey_contexts(result, interpretation_version=2):
+def survey_contexts(
+    result: StructuredResults | None, interpretation_version: int = 2
+) -> dict[str, SurveyContext]:
     if not result:
         return {}
-    contexts = {}
+    contexts: dict[str, SurveyContext] = {}
     for context in "BFDR":
         comparative = result["comparative"].get(context, {})
         comparative_positive = {
@@ -101,7 +106,13 @@ def quest_weighted_mean(observations):
     return sum(averages) / len(averages) if averages else None
 
 
-def practice(observations, attempted_kinds, survey=None, *, all_completed):
+def practice(
+    observations: list[Observation],
+    attempted_kinds: set[str],
+    survey: dict[str, SurveyContext] | None = None,
+    *,
+    all_completed: bool,
+) -> tuple[list[PracticeDirection], list[str], Conclusion]:
     """Give each quest equal weight within its kind, then weight kinds equally."""
     survey = survey or {}
     latest = {
@@ -112,7 +123,7 @@ def practice(observations, attempted_kinds, survey=None, *, all_completed):
     for observation in latest.values():
         if valid_rating(observation["rating"]):
             by_kind[observation["kind"]].append(observation)
-    directions = []
+    directions: list[PracticeDirection] = []
     for code, (title, kinds) in DIRECTIONS.items():
         groups = [by_kind[kind] for kind in kinds if by_kind[kind]]
         kind_scores = {kind: quest_weighted_mean(by_kind[kind]) for kind in kinds}
