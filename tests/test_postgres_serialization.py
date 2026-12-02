@@ -1,16 +1,29 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 from threading import Event
 from uuid import uuid4
 
 import pytest
+from alembic.config import Config
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from alembic import command
 from app.models import User
 from app.quest_repository import QuestRepository
 
 POSTGRES_URL = os.getenv("TEST_POSTGRES_URL")
+
+
+def test_offline_migrations_accept_percent_encoded_url(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+psycopg://test:local%40test%25pw@localhost/test"
+    )
+    output = StringIO()
+    command.upgrade(Config("alembic.ini", output_buffer=output), "head", sql=True)
+    assert "CREATE TABLE users" in output.getvalue()
+    assert "0007_questionnaire" in output.getvalue()
 
 
 @pytest.mark.skipif(not POSTGRES_URL, reason="TEST_POSTGRES_URL is not configured")
