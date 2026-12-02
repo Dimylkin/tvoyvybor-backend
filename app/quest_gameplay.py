@@ -7,14 +7,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
-from app.models import (
-    Achievement,
-    CareerDirection,
-    InterestEvent,
-    InterestProfile,
-    Recommendation,
-    UserAchievement,
-)
+from app.achievement_repository import grant_achievement
+from app.models import CareerDirection, InterestEvent, InterestProfile, Recommendation
 from app.quest_catalog import REWARDS
 from app.quest_dtos import AwardResult, GameActionResult
 from app.quest_errors import QuestError
@@ -640,25 +634,9 @@ def transition(kind, state, action, payload):
 
 def award(service, slug):
     title, description = REWARDS[slug]
-    achievement = service.session.scalar(
-        select(Achievement).where(Achievement.slug == slug)
-    )
-    if not achievement:
-        achievement = Achievement(slug=slug, title=title, description=description)
-        service.session.add(achievement)
-        service.session.flush()
-    exists = service.session.scalar(
-        select(UserAchievement.id).where(
-            UserAchievement.user_id == service.user_id,
-            UserAchievement.achievement_id == achievement.id,
-        )
-    )
-    if exists:
-        return None
-    service.session.add(
-        UserAchievement(user_id=service.user_id, achievement_id=achievement.id)
-    )
-    return AwardResult(slug=slug, title=title, description=description)
+    if grant_achievement(service.session, service.user_id, slug, title, description):
+        return AwardResult(slug=slug, title=title, description=description)
+    return None
 
 
 def act(service, quest_id, request_id, action, payload):

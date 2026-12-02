@@ -5,9 +5,10 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.achievement_repository import grant_achievement
 from app.auth_api import current_user
 from app.database import get_session
-from app.models import Achievement, CareerDirection, User, UserAchievement
+from app.models import CareerDirection, User
 from app.quest_models import PlayerQuest, QuestDefinition
 
 router = APIRouter(prefix="/game", tags=["game state"])
@@ -81,32 +82,22 @@ def complete_intro(session: SessionDep, user: UserDep) -> StoryState:
 @router.put("/final-quest/complete", response_model=StoryState)
 def complete_final(session: SessionDep, user: UserDep) -> StoryState:
     locked_user = session.scalar(
-        select(User).where(User.id == user.id).with_for_update()
+        select(User)
+        .where(User.id == user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if not final_unlocked(session, user.id):
         raise HTTPException(409, "Final quest is not unlocked")
     if locked_user is not None and not locked_user.main_story_completed:
-        achievement = session.scalar(
-            select(Achievement).where(Achievement.slug == "tried-everything")
+        grant_achievement(
+            session,
+            user.id,
+            "tried-everything",
+            "Теперь хотя бы не наугад",
+            "Познакомиться со всеми доступными IT-направлениями "
+            "и завершить итоговый разговор.",
         )
-        if achievement is None:
-            achievement = Achievement(
-                slug="tried-everything",
-                title="Теперь хотя бы не наугад",
-                description=(
-                    "Познакомиться со всеми доступными IT-направлениями "
-                    "и завершить итоговый разговор."
-                ),
-            )
-            session.add(achievement)
-            session.flush()
-        if not session.scalar(
-            select(UserAchievement.id).where(
-                UserAchievement.user_id == user.id,
-                UserAchievement.achievement_id == achievement.id,
-            )
-        ):
-            session.add(UserAchievement(user_id=user.id, achievement_id=achievement.id))
         locked_user.main_story_completed = True
         session.commit()
     return state(session, user)

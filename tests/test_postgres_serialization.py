@@ -1,17 +1,24 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
-from threading import Event
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
 from alembic.config import Config
-from sqlalchemy import create_engine
+from sqlalchemy import Insert, Select, create_engine, select
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateSchema, DropSchema
+from test_minigames import seed as seed_minigames
 
 from alembic import command
-from app.models import User
+from app.database import Base
+from app.models import Achievement, CareerDirection, User, UserAchievement
+from app.quest_gameplay import act, initial_state
+from app.quest_models import PlayerQuest, QuestDefinition, QuestEvent
 from app.quest_repository import QuestRepository
+from app.quest_service import QuestService
+from app.story_api import complete_final
 
 POSTGRES_URL = os.getenv("TEST_POSTGRES_URL")
 
@@ -24,6 +31,120 @@ def test_offline_migrations_accept_percent_encoded_url(monkeypatch) -> None:
     command.upgrade(Config("alembic.ini", output_buffer=output), "head", sql=True)
     assert "CREATE TABLE users" in output.getvalue()
     assert "0007_questionnaire" in output.getvalue()
+
+
+@pytest.fixture
+def award_engine():
+    if not POSTGRES_URL:
+        pytest.skip("TEST_POSTGRES_URL is not configured")
+    engine = create_engine(POSTGRES_URL)
+    schema = f"awards_{uuid4().hex}"
+    isolated = engine.execution_options(schema_translate_map={None: schema})
+    with engine.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    try:
+        Base.metadata.create_all(isolated)
+        yield isolated
+    finally:
+        with engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        engine.dispose()
+
+
+@pytest.mark.parametrize("route", ["minigame", "final"])
+def test_concurrent_first_achievement_preserves_both_players(award_engine, route):
+    slug = "my-monitor" if route == "minigame" else "tried-everything"
+    with Session(award_engine) as session:
+        session.add_all(
+            CareerDirection(slug=slug, title=slug, description=slug)
+            for slug in ("backend", "frontend", "analytics")
+        )
+        seed_minigames(session)
+        definitions = session.scalars(select(QuestDefinition)).all()
+        quest_id = next(quest.id for quest in definitions if quest.slug == "my-monitor")
+        users = [
+            User(email=f"award-{uuid4()}@example.test", password_hash="test-hash")
+            for _ in range(2)
+        ]
+        session.add_all(users)
+        session.flush()
+        user_ids = [user.id for user in users]
+        for user_id in user_ids:
+            if route == "final":
+                session.add_all(
+                    PlayerQuest(user_id=user_id, quest_id=quest.id, status="completed")
+                    for quest in definitions
+                )
+            else:
+                session.add(
+                    PlayerQuest(user_id=user_id, quest_id=quest_id, status="active")
+                )
+                session.add(
+                    QuestEvent(
+                        user_id=user_id,
+                        request_id=str(uuid4()),
+                        event_type="minigame_action",
+                        target_key=f"quest:{quest_id}",
+                        payload={"action": "report", "payload": {}},
+                        result={"state": {**initial_state(), "stage": "result"}},
+                    )
+                )
+        session.commit()
+
+    barrier = Barrier(2, timeout=5)
+
+    class ConcurrentAwardSession(Session):
+        def scalar(self, statement, *args, **kwargs):
+            # Align atomic inserts, or the two catalog misses in a read-first writer.
+            if isinstance(statement, Insert) and statement.table.name == "achievements":
+                barrier.wait()
+            result = super().scalar(statement, *args, **kwargs)
+            if (
+                isinstance(statement, Select)
+                and statement.column_descriptions[0]["entity"] is Achievement
+                and result is None
+            ):
+                barrier.wait()
+            return result
+
+    request_ids = {user_id: str(uuid4()) for user_id in user_ids}
+
+    def earn(user_id):
+        with ConcurrentAwardSession(award_engine) as session:
+            if route == "final":
+                return complete_final(session, session.get(User, user_id))
+            return act(
+                QuestService(session, user_id),
+                quest_id,
+                request_ids[user_id],
+                "finish",
+                {},
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(earn, user_ids))
+
+    with Session(award_engine) as session:
+        achievement = session.execute(
+            select(Achievement).filter_by(slug=slug)
+        ).scalar_one()
+        awarded_users = session.scalars(
+            select(UserAchievement.user_id).filter_by(achievement_id=achievement.id)
+        ).all()
+        assert sorted(awarded_users) == user_ids
+        for user_id, result in zip(user_ids, results, strict=True):
+            if route == "final":
+                user = session.get(User, user_id)
+                assert user.main_story_completed
+                assert complete_final(session, user) == result
+            else:
+                assert [award.slug for award in result.awards] == [slug]
+                service = QuestService(session, user_id)
+                assert service.repo.player(user_id, quest_id).status == "completed"
+                assert (
+                    act(service, quest_id, request_ids[user_id], "finish", {}) == result
+                )
+                assert act(service, quest_id, str(uuid4()), "finish", {}).awards == []
 
 
 @pytest.mark.skipif(not POSTGRES_URL, reason="TEST_POSTGRES_URL is not configured")
