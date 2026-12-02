@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from test_quest_api import client as client
 from test_quest_api import headers
 
@@ -10,6 +11,7 @@ from app.database import get_session
 from app.main import app
 from app.models import CareerDirection
 from app.quest_gameplay import RESPONSIVE, UX, initial_state, transition
+from app.quest_models import PlayerQuest, PlayerQuestObjective, QuestEvent, TrackedQuest
 from app.quest_python import check_code
 
 spec = importlib.util.spec_from_file_location(
@@ -29,6 +31,11 @@ CODE = """def calculate_average(grades):
 
 @pytest.fixture
 def games(client):
+    install_minigames()
+    return client
+
+
+def install_minigames():
     generator = app.dependency_overrides[get_session]()
     session = next(generator)
     for slug in ("backend", "frontend", "analytics"):
@@ -37,7 +44,6 @@ def games(client):
     seed(session)
     seed(session)
     generator.close()
-    return client
 
 
 def action(client, qid, name, value=None, key=None, request_id=None, user=1):
@@ -485,7 +491,71 @@ def test_assistant_only_accepts_prepared_questions_and_preserves_subject():
         transition("diagnosis", state, "assistant-question", {"key": "none"})
 
 
-def test_story_can_finish_without_questionnaire_or_ratings(games):
+@pytest.mark.parametrize("upgrade_existing_progress", [False, True])
+def test_story_can_finish_without_questionnaire_or_ratings(
+    client, upgrade_existing_progress
+):
+    games = client
+    if upgrade_existing_progress:
+        archived = games.get("/quests", headers=headers()).json()[0]
+        qid = archived["id"]
+        assert archived["slug"] == "server-on-vacation"
+        assert (
+            games.post(
+                f"/quests/{qid}/offer", headers=headers(), json={"npc_id": "boris"}
+            ).status_code
+            == 200
+        )
+        assert games.post(f"/quests/{qid}/accept", headers=headers()).status_code == 200
+        request_id = str(uuid4())
+        assert (
+            games.post(
+                "/game/interactions",
+                headers=headers(),
+                json={
+                    "request_id": request_id,
+                    "event_type": "object_inspected",
+                    "target_key": "backend_server",
+                },
+            ).status_code
+            == 200
+        )
+        assert (
+            games.put(
+                "/quests/tracked", headers=headers(), json={"quest_id": qid}
+            ).status_code
+            == 200
+        )
+
+    install_minigames()
+
+    if upgrade_existing_progress:
+        assert games.get(f"/quests/{qid}", headers=headers()).status_code == 404
+        quests = games.get("/quests", headers=headers()).json()
+        boris_quests = {
+            quest["id"] for quest in quests if quest["giver_npc_id"] == "boris"
+        }
+        profile = games.get("/activity-profile", headers=headers()).json()
+        assert profile["next_step"]["quest_id"] in boris_quests
+        assert profile["career_profile"]["next_step"]["quest_id"] in boris_quests
+        generator = app.dependency_overrides[get_session]()
+        session = next(generator)
+        try:
+            player = session.execute(
+                select(PlayerQuest).filter_by(user_id=1, quest_id=qid)
+            ).scalar_one()
+            objective = session.execute(
+                select(PlayerQuestObjective).filter_by(player_quest_id=player.id)
+            ).scalar_one()
+            assert player.status == "active"
+            assert objective.completed_at is not None
+            assert session.scalar(
+                select(QuestEvent.id).filter_by(request_id=request_id)
+            )
+            assert session.get(TrackedQuest, 1) is None
+        finally:
+            generator.close()
+
     assert games.put("/game/final-quest/complete", headers=headers()).status_code == 409
     for kind in ("diagnosis", "code", "responsive", "ux", "interview", "data"):
         qid = start(games, kind)

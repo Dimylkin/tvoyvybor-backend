@@ -161,13 +161,15 @@ def career_profile(
             }
             for key, traits in legacy.items()
         }
-    quests = {q.id: q for q in session.scalars(select(QuestDefinition))}
     professional = {
         q.id: q
-        for q in quests.values()
-        if q.is_published
-        and q.category == "professional"
-        and q.availability_config.get("engine") == 2
+        for q in session.scalars(
+            select(QuestDefinition).where(
+                QuestDefinition.is_published.is_(True),
+                QuestDefinition.category == "professional",
+            )
+        )
+        if q.availability_config.get("engine") == 2
         and q.availability_config.get("kind") in DIRECTION_BY_KIND
     }
     latest = {}
@@ -351,9 +353,7 @@ def career_profile(
         question_evidence,
         completed_quests,
     )
-    next_step = recommend_quest(
-        session, user_id, directions, quests, professional, players
-    )
+    next_step = recommend_quest(session, user_id, directions, professional, players)
     if next_step is None and readiness["ready"]:
         next_step = recommend_exercise(directions, leaders)
     return CareerProfile(
@@ -664,17 +664,12 @@ def recommend_quest(
     session: Session,
     user_id: int,
     directions: list[CareerDirection],
-    quests: dict[int, QuestDefinition],
     professional: dict[int, QuestDefinition],
     players: dict[int, PlayerQuest],
 ) -> NextStep | None:
     service = QuestService(session, user_id)
     busy_mentors = {
-        quests[qid].giver_npc_id
-        for qid, player in players.items()
-        if qid in quests
-        and quests[qid].category == "professional"
-        and player.status == "active"
+        quest.giver_npc_id for quest in service.repo.active_professional_quests(user_id)
     }
     candidates: list[tuple[tuple[int, bool, bool, int, int], NextStep]] = []
     alternatives: list[tuple[tuple[int, int, str], NextStep]] = []

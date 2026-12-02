@@ -128,20 +128,17 @@ class QuestService:
         if player.status not in ("offered", "abandoned"):
             raise QuestError(409, "Quest cannot be accepted")
         if quest.category == "professional":
-            other = self.session.scalar(
-                select(QuestDefinition.title)
-                .join(PlayerQuest, PlayerQuest.quest_id == QuestDefinition.id)
-                .where(
-                    PlayerQuest.user_id == self.user_id,
-                    PlayerQuest.status == "active",
-                    QuestDefinition.giver_npc_id == quest.giver_npc_id,
-                    QuestDefinition.category == "professional",
-                    QuestDefinition.id != quest.id,
-                )
+            other = next(
+                (
+                    active
+                    for active in self.repo.active_professional_quests(self.user_id)
+                    if active.giver_npc_id == quest.giver_npc_id
+                ),
+                None,
             )
             if other:
                 raise QuestError(
-                    409, f"Сначала завершите дело этого наставника: {other}"
+                    409, f"Сначала завершите дело этого наставника: {other.title}"
                 )
         if (
             player.status == "abandoned"

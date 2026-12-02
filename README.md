@@ -217,9 +217,16 @@ docker compose run --rm backend python -m scripts.seed_stage6
 python -m scripts.seed_minigames
 ```
 
+При запуске через Compose выполните из каталога frontend:
+
+```sh
+docker compose run --rm backend python -m scripts.seed_minigames
+```
+
 Команда идемпотентна, публикует по две ситуации в Backend, Frontend и Analytics,
-снимает с публикации `server-on-vacation`, сохраняет прежние определения,
-пользователей и прогресс. Это замена игрового контента, а не очистка данных.
+снимает с публикации `server-on-vacation` и сбрасывает его отслеживание.
+Прежние определения, события и прогресс сохраняются. Архивное дело не мешает
+принять новые пробы у того же наставника.
 Старые API и таблицы остаются только для исторических клиентов и данных; новые
 задания через `/game/interactions` завершить нельзя.
 

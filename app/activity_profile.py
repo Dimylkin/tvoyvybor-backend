@@ -398,6 +398,9 @@ def activity_profile(session, user_id):
             for name, explanation in CAREERS[insight["activity_code"]]:
                 if name not in [c["name"] for c in careers] and len(careers) < 3:
                     careers.append({"name": name, "explanation": explanation})
+    busy_mentors = {
+        quest.giver_npc_id for quest in service.repo.active_professional_quests(user_id)
+    }
     next_step = None
     if insights:
         insight = insights[0]
@@ -416,13 +419,8 @@ def activity_profile(session, user_id):
                 or not service.available(q)
             ):
                 continue
-            if not (player and player.status == "active") and any(
-                p.status == "active"
-                and p.quest_id != q.id
-                and other.giver_npc_id == q.giver_npc_id
-                and other.category == "professional"
-                for other in all_definitions
-                if (p := players.get(other.id))
+            if q.giver_npc_id in busy_mentors and not (
+                player and player.status == "active"
             ):
                 continue
             candidates.append(q)
@@ -464,13 +462,7 @@ def activity_profile(session, user_id):
                 and q.location_slug not in explored
                 and not (p and p.status == "completed")
                 and service.available(q)
-                and not any(
-                    player.status == "active"
-                    and other.giver_npc_id == q.giver_npc_id
-                    and other.category == "professional"
-                    for other in all_definitions
-                    if (player := players.get(other.id))
-                )
+                and q.giver_npc_id not in busy_mentors
             ):
                 next_step = {
                     "quest_id": q.id,

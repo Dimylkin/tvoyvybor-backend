@@ -1,11 +1,11 @@
 """Publish six interactive quests; retain historical definitions and progress."""
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.database import SessionLocal
 from app.models import CareerDirection
 from app.quest_catalog import QUESTS, STAGES
-from app.quest_models import QuestDefinition, QuestObjective
+from app.quest_models import PlayerQuest, QuestDefinition, QuestObjective, TrackedQuest
 
 
 def seed(session):
@@ -14,6 +14,13 @@ def seed(session):
     )
     if old:
         old.is_published = False
+        session.execute(
+            delete(TrackedQuest).where(
+                TrackedQuest.player_quest_id.in_(
+                    select(PlayerQuest.id).where(PlayerQuest.quest_id == old.id)
+                )
+            )
+        )
     for slug, title, direction, npc, kind, description in QUESTS:
         if session.scalar(
             select(QuestDefinition.id).where(QuestDefinition.slug == slug)

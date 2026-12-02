@@ -41,6 +41,21 @@ class QuestRepository:
             )
         )
 
+    def active_professional_quests(self, user_id: int) -> list[QuestDefinition]:
+        return list(
+            self.session.scalars(
+                select(QuestDefinition)
+                .join(PlayerQuest, PlayerQuest.quest_id == QuestDefinition.id)
+                .where(
+                    PlayerQuest.user_id == user_id,
+                    PlayerQuest.status == "active",
+                    QuestDefinition.category == "professional",
+                    QuestDefinition.is_published.is_(True),
+                )
+                .order_by(QuestDefinition.id)
+            )
+        )
+
     def objectives(self, quest_id: int):
         return list(
             self.session.scalars(
