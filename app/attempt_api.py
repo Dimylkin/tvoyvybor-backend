@@ -236,11 +236,15 @@ def get_final_report(session: SessionDep, user: UserDep) -> FinalReportOutput:
 
 def load_activity_profile(session: Session, user_id: int) -> ActivityProfileOutput:
     result = activity_profile(session, user_id)
+    career = career_profile(session, user_id, result["history"])
+    readiness = career.practice_readiness
+    if (
+        readiness["total_quests"]
+        and readiness["completed_quests"] == readiness["total_quests"]
+    ):
+        result["next_step"] = career.next_step
     return ActivityProfileOutput(
-        **result,
-        career_profile=CareerProfileOutput.model_validate(
-            asdict(career_profile(session, user_id, result["history"]))
-        ),
+        **result, career_profile=CareerProfileOutput.model_validate(asdict(career))
     )
 
 

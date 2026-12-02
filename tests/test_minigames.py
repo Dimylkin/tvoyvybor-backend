@@ -572,6 +572,11 @@ def test_story_can_finish_without_questionnaire_or_ratings(
         games.put("/game/final-quest/complete", headers=headers()).json()
         == final.json()
     )
+    profile = games.get("/activity-profile", headers=headers()).json()
+    recommendation = profile["career_profile"]["next_step"]
+    assert recommendation["quest_id"] is None
+    assert recommendation["title"] == "Продолжи знакомство с IT-профессиями"
+    assert profile["next_step"] == recommendation
     achievements = games.get("/achievements", headers=headers()).json()
     assert sum(a["slug"] == "tried-everything" for a in achievements) == 1
     assert (

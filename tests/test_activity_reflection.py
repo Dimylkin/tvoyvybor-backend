@@ -833,10 +833,13 @@ def verify_practice_report(client, quest_count):
     report = client.get("/final-report", headers=headers())
     assert report.status_code == 200, report.text
     result = report.json()
-    career = profile(client)["career_profile"]
+    activity = profile(client)
+    career = activity["career_profile"]
     assert result["completed_task_count"] == quest_count
     assert result["career_profile"] == career
     assert career["practice_readiness"]["completed_quests"] == quest_count
+    if quest_count == career["practice_readiness"]["total_quests"]:
+        assert activity["next_step"] == career["next_step"]
     return career
 
 
@@ -861,8 +864,8 @@ def test_final_report_updates_after_six_trials_and_rating_change(games):
     assert career["survey_available"] is False
     assert career["leaders"] == ["backend"]
     assert [direction["score"] for direction in career["directions"]] == [5, 4, 4]
-    assert "работать над кодом" in career["next_step"]["explanation"]
-    assert "функцию расчёта скидки" in career["next_step"]["explanation"]
+    assert "Backend-разработкой" in career["next_step"]["title"]
+    assert "вводные курсы" in career["next_step"]["explanation"]
     assert career["next_step"]["quest_id"] is None
 
     rate_game(games, quests["data"], 5)
@@ -870,9 +873,32 @@ def test_final_report_updates_after_six_trials_and_rating_change(games):
     edited = verify_practice_report(games, 6)
     assert edited["leaders"] == ["analytics"]
     assert [direction["score"] for direction in edited["directions"]] == [3.5, 4, 4.5]
-    assert "исследовать данные" in edited["next_step"]["explanation"]
-    assert "две группы" in edited["next_step"]["explanation"]
+    assert "аналитика данных" in edited["next_step"]["title"]
+    assert "SQL" in edited["next_step"]["explanation"]
     assert edited["next_step"]["quest_id"] is None
+
+    for kind, rating in {"data": 3, "interview": 5, "responsive": 2, "ux": 2}.items():
+        rate_game(games, quests[kind], rating)
+    business = verify_practice_report(games, 6)["next_step"]
+    assert "бизнес-аналитика" in business["title"]
+    assert "работе с требованиями" in business["explanation"]
+
+    for kind in ("responsive", "ux"):
+        rate_game(games, quests[kind], 5)
+    frontend = verify_practice_report(games, 6)["next_step"]
+    assert "Frontend-разработкой" in frontend["title"]
+    assert "вёрстку" in frontend["explanation"]
+
+    rate_game(games, quests["code"], 5)
+    multiple = verify_practice_report(games, 6)["next_step"]
+    assert multiple["title"] == "Сравни заинтересовавшие профессии"
+    assert "Backend, Frontend" in multiple["explanation"]
+
+    for quest_id in quests.values():
+        rate_game(games, quest_id, 2)
+    weak = verify_practice_report(games, 6)
+    assert weak["leaders"] == []
+    assert weak["next_step"]["title"] == "Продолжи знакомство с IT-профессиями"
 
     isolated = games.get("/final-report", headers=headers(2)).json()
     assert isolated["completed_task_count"] == 0

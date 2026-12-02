@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.activity_profile import EXERCISES, LABELS, observed
+from app.activity_profile import LABELS, observed
 from app.career_profile_dtos import (
     ActivityHistory,
     CareerCard,
@@ -353,9 +353,11 @@ def career_profile(
         question_evidence,
         completed_quests,
     )
-    next_step = recommend_quest(session, user_id, directions, professional, players)
-    if next_step is None and readiness["ready"]:
-        next_step = recommend_exercise(directions, leaders)
+    next_step = (
+        recommend_development(directions, leaders, cards)
+        if all_completed
+        else recommend_quest(session, user_id, directions, professional, players)
+    )
     return CareerProfile(
         version=3,
         status="empty"
@@ -383,9 +385,10 @@ def career_profile(
         next_step=next_step
         or {
             "quest_id": None,
-            "title": "Небольшая самостоятельная проба",
+            "title": "Продолжи знакомство с IT",
             "explanation": (
-                "Выбери интересную задачу, измени один вариант и сравни результат."
+                "Сравни, чем занимаются специалисты разных направлений, "
+                "и попробуй те занятия, которые тебя заинтересуют."
             ),
         },
     )
@@ -730,21 +733,16 @@ def recommend_quest(
             needs_reflection = not direction["sufficient"] and any(
                 q["kind"] == kind and q["completed"] for q in direction["quests"]
             )
-            if priority == 0 or needs_reflection:
-                exercise = priority == 0
+            if needs_reflection:
                 alternatives.append(
                     (
                         (priority, direction["action_count"], kind),
                         {
                             "quest_id": None,
-                            "title": "Небольшая самостоятельная проба"
-                            if exercise
-                            else "Дополнить впечатления",
-                            "explanation": explanation + " " + EXERCISES[action]
-                            if exercise
-                            else (
-                                "Открой историю проб и отметь впечатления от действий. "
-                                + explanation
+                            "title": "Дополнить впечатления",
+                            "explanation": (
+                                "Открой историю проб и отметь, какие действия "
+                                "тебе понравились. Это поможет выбрать следующую пробу."
                             ),
                         },
                     )
@@ -788,30 +786,78 @@ def recommend_quest(
     )
 
 
-def recommend_exercise(
-    directions: list[CareerDirection], leaders: list[str]
-) -> NextStep | None:
-    candidates = []
-    for direction in directions:
-        if leaders and direction["code"] not in leaders:
-            continue
-        observations: dict[str, list[Observation]] = defaultdict(list)
-        for trial in direction["trials"]:
-            for item in trial["observations"]:
-                observations[item["code"]].append(item)
-        for code, items in observations.items():
-            score = quest_weighted_mean(items)
-            if score is not None and score >= STRONG_PRACTICE:
-                quests = {item["quest_id"] for item in items if item["rating"] >= 4}
-                if quests:
-                    candidates.append((-score, -len(quests), code))
-    if not candidates:
-        return None
-    _, _, action = min(candidates)
-    return {
-        "quest_id": None,
-        "title": "Небольшая самостоятельная проба",
-        "explanation": (
-            f"В пробах тебе понравилось {LABELS[action].lower()}. {EXERCISES[action]}"
-        ),
-    }
+DEVELOPMENT_GUIDANCE = {
+    "backend": (
+        "Познакомься ближе с Backend-разработкой",
+        "Изучи, как серверы обрабатывают запросы и работают с данными. "
+        "Сравни вводные курсы по Backend и посмотри, какие навыки они помогут освоить.",
+    ),
+    "frontend": (
+        "Познакомься ближе с Frontend-разработкой",
+        "Узнай, как разработчики превращают макеты в удобные интерфейсы. "
+        "Посмотри, какие вводные курсы охватывают вёрстку и работу в браузере.",
+    ),
+    "data": (
+        "Познакомься с профессией аналитика данных",
+        "Узнай, как аналитики находят закономерности и проверяют предположения. "
+        "Сравни вводные программы по SQL, визуализации и статистике.",
+    ),
+    "business": (
+        "Познакомься с профессией бизнес-аналитика",
+        "Узнай, как аналитики выясняют потребности людей и описывают требования. "
+        "Посмотри вводные программы по работе с требованиями и процессами.",
+    ),
+    "analytics": (
+        "Разберись, чем отличаются профессии в аналитике",
+        "Сравни, как аналитик данных отвечает на вопросы с помощью данных, "
+        "а бизнес-аналитик уточняет, чего ждут от продукта. "
+        "Посмотри, с каких навыков начинается обучение в каждой профессии.",
+    ),
+}
+
+
+def recommend_development(
+    directions: list[CareerDirection], leaders: list[str], cards: list[CareerCard]
+) -> NextStep:
+    """Suggest learning paths using the existing results after all campus trials."""
+    if not leaders:
+        title = "Продолжи знакомство с IT-профессиями"
+        explanation = (
+            "Пока сложно выделить одно направление. "
+            "Сравни повседневные задачи разных специалистов "
+            "и посмотри, какие вводные программы тебе интересны."
+        )
+    elif len(leaders) > 1:
+        names = ", ".join(d["title"] for d in directions if d["code"] in leaders)
+        title = "Сравни заинтересовавшие профессии"
+        explanation = (
+            f"Тебя заинтересовали несколько направлений: {names}. "
+            "Сравни их задачи и программы обучения. Определяться сразу необязательно."
+        )
+    else:
+        lead = leaders[0]
+        if lead == "analytics":
+            branch_by_kind = {"data": "data", "interview": "business"}
+            supported = {
+                card["code"]
+                for card in cards
+                if card["represented"] and card["evidence"]
+            }
+            scores = {
+                branch: trial["score"]
+                for direction in directions
+                if direction["code"] == "analytics"
+                for trial in direction["trials"]
+                if (branch := branch_by_kind.get(trial["kind"])) is not None
+                and ("analytics" if branch == "data" else branch) in supported
+                and trial["score"] is not None
+            }
+            best_score = max(scores.values(), default=None)
+            strongest = [
+                branch for branch, score in scores.items() if score == best_score
+            ]
+            if len(strongest) == 1:
+                lead = strongest[0]
+        title, explanation = DEVELOPMENT_GUIDANCE[lead]
+
+    return {"quest_id": None, "title": title, "explanation": explanation}
