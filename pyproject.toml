@@ -19,7 +19,10 @@ dependencies = [
 dev = ["httpx>=0.28,<1", "pytest>=8.3,<9", "ruff>=0.11,<1"]
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["src", "src.*"]
+
+[tool.setuptools.package-data]
+"src.database.postgres.migration" = ["script.py.mako"]
 
 [tool.ruff]
 line-length = 88

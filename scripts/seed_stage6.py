@@ -9,8 +9,8 @@ from dataclasses import dataclass
 
 from sqlalchemy import select
 
-from app.database import SessionLocal
-from app.models import CareerDirection, Scenario, Task
+from src.database.postgres.connection import SessionLocal
+from src.database.postgres.tables.core import CareerDirection, Scenario, Task
 
 
 @dataclass(frozen=True)

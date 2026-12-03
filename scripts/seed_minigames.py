@@ -2,10 +2,15 @@
 
 from sqlalchemy import delete, select
 
-from app.database import SessionLocal
-from app.models import CareerDirection
-from app.quest_catalog import QUESTS, STAGES
-from app.quest_models import PlayerQuest, QuestDefinition, QuestObjective, TrackedQuest
+from src.database.postgres.connection import SessionLocal
+from src.database.postgres.tables.core import CareerDirection
+from src.database.postgres.tables.quests import (
+    PlayerQuest,
+    QuestDefinition,
+    QuestObjective,
+    TrackedQuest,
+)
+from src.entities.catalogs.quests import QUESTS, STAGES
 
 
 def seed(session):
