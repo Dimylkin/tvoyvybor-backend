@@ -60,7 +60,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --extra dev
-      - run: uv run --locked python -m compileall -q app scripts alembic
+      - run: uv run --locked python -m compileall -q src scripts
 
   migrations:
     name: Alembic and PostgreSQL checks

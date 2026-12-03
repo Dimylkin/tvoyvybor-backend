@@ -2,9 +2,9 @@
 
 from sqlalchemy import select
 
-from app.database import SessionLocal
-from app.models import CareerDirection
-from app.quest_models import QuestDefinition, QuestObjective
+from src.database.postgres.connection import SessionLocal
+from src.database.postgres.tables.core import CareerDirection
+from src.database.postgres.tables.quests import QuestDefinition, QuestObjective
 
 
 def seed(session):

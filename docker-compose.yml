@@ -1,0 +1,91 @@
+name: tvoyvybor-frontend
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os
+        import subprocess
+        import sys
+        from sqlalchemy import URL
+
+        os.environ["DATABASE_URL"] = URL.create(
+            "postgresql+psycopg",
+            username=os.environ["POSTGRES_USER"],
+            password=os.environ["POSTGRES_PASSWORD"],
+            host="db",
+            port=5432,
+            database=os.environ["POSTGRES_DB"],
+        ).render_as_string(hide_password=False)
+        args = sys.argv[1:]
+        if args == ["serve"]:
+            subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], check=True)
+            args = ["-m", "uvicorn", "src.app.application:app", "--host", "0.0.0.0", "--port", "8000"]
+        elif args[:1] == ["python"]:
+            args = args[1:]
+        os.execv(sys.executable, [sys.executable, *args])
+    command: ["serve"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      APP_ENV: ${APP_ENV}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  frontend:
+    build:
+      context: ../tvoyvybor-frontend
+      dockerfile: ../tvoyvybor-backend/docker/frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    configs:
+      - source: frontend_caddy
+        target: /etc/caddy/Caddyfile
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:5173/ && wget -q -O /dev/null http://localhost:5173/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
+
+configs:
+  frontend_caddy:
+    file: ./docker/frontend/Caddyfile

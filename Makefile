@@ -20,7 +20,7 @@ install: ## Создать окружение и синхронизироват�
 	$(UV) sync --locked --extra dev
 
 dev-start: ## Запустить API локально (нужны .env и доступная БД)
-	$(call run_with_env,uvicorn app.main:app --reload --host 127.0.0.1 --port 8000)
+	$(call run_with_env,uvicorn src.app.application:app --reload --host 127.0.0.1 --port 8000)
 
 dev-migrate: ## Применить миграции к DATABASE_URL из .env
 	$(call run_with_env,alembic upgrade head)
@@ -35,13 +35,13 @@ test: ## Запустить весь локальный набор тестов
 	$(PYTHON) -m pytest -q
 
 unit: ## Запустить unit-тесты без API/БД фикстур
-	$(PYTHON) -m pytest -q tests/test_attempt_service.py tests/test_task_strategy.py
+	$(PYTHON) -m pytest -q tests/unit
 
 integration: ## Запустить API/SQLite, seed и PostgreSQL integration tests (PG test пропускается без TEST_POSTGRES_URL)
-	$(PYTHON) -m pytest -q tests/test_auth.py tests/test_content.py tests/test_attempt_api.py tests/test_quest_api.py tests/test_quest_acceptance.py tests/test_minigames.py tests/test_activity_reflection.py tests/test_questionnaire.py tests/test_questionnaire_v2_catalog.py tests/test_questionnaire_v3.py tests/test_questionnaire_v4.py tests/test_career_profile_rules.py tests/test_seed_stage6.py tests/test_health.py tests/test_postgres_serialization.py
+	$(PYTHON) -m pytest -q tests/integration
 
 integration-postgres: ## Запустить интеграционный тест PostgreSQL (нужен TEST_POSTGRES_URL)
-	$(PYTHON) -m pytest -q tests/test_postgres_serialization.py
+	$(PYTHON) -m pytest -q tests/integration/test_postgres_serialization.py
 
 migration-check: ## Проверить, что граф Alembic заканчивается единственной ожидаемой head
 	$(PYTHON) scripts/check_migration_graph.py

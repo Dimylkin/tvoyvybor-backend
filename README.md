@@ -4,11 +4,84 @@
 после успешного запроса к PostgreSQL или HTTP 503, если база недоступна.
 На этапе 1 добавлены пользовательская схема и авторизация.
 
-## Локальный запуск
+## Структура проекта
 
-PostgreSQL запускается отдельно в Docker из соседнего frontend-репозитория;
-инструкция и выбор Compose project описаны в его README. Подготовьте Python
-3.12+ и окружение, не перезаписывая существующие `.venv` и `.env`:
+| Каталог | Ответственность |
+| --- | --- |
+| `src/app/` | Сборка FastAPI, middleware и подключение роутеров. Точка входа — `src.app.application:app`. |
+| `src/interfaces/` | HTTP-маршруты, схемы запросов и ответов, зависимости авторизации и сессии. |
+| `src/logic/` | Сценарии авторизации, прогресса, проб, опроса и карьерного профиля. |
+| `src/entities/` | Типы, каталоги заданий и опросов, проверка учебных ответов. |
+| `src/database/postgres/` | Подключение к БД, SQLAlchemy-модели в `tables/`, репозитории в `dao/`, Alembic в `migration/`. |
+| `src/settings/`, `src/exceptions/` | Параметры окружения и ошибки предметной области. |
+| `tests/unit/`, `tests/integration/` | Проверки вычислений, API, хранения и миграций. |
+
+История ревизий Alembic находится в `src/database/postgres/migration/versions/`.
+Команды используют корневой `alembic.ini`.
+
+## Запуск в Docker Compose
+
+Положите репозитории `tvoyvybor-backend` и `tvoyvybor-frontend` рядом.
+Из каталога `tvoyvybor-backend` подготовьте файл окружения Compose:
+
+```sh
+cp -n .env.compose.example .env.compose
+```
+
+Для нового окружения задайте `JWT_SECRET` в `.env.compose`. В
+`POSTGRES_PASSWORD` указывайте исходный пароль. Затем поднимите стенд:
+
+```sh
+docker compose --env-file .env.compose up -d --build --wait
+```
+
+Контейнер backend сформирует URL подключения и применит миграции. Caddy
+раздаёт production-сборку frontend и проксирует `/api/*` на backend.
+Зависимости образа backend фиксирует `uv.lock`.
+
+- Игра — <http://127.0.0.1:5173>.
+- API — <http://127.0.0.1:8000/docs>.
+- PostgreSQL — `127.0.0.1:5433`.
+
+Порты слушают loopback. Их можно изменить через `FRONTEND_PORT`, `BACKEND_PORT`
+и `POSTGRES_PORT` в файле окружения Compose.
+
+Для новой демонстрационной базы после запуска выполните:
+
+```sh
+docker compose --env-file .env.compose run --rm backend python -m scripts.seed_stage6
+docker compose --env-file .env.compose run --rm backend python -m scripts.seed_minigames
+```
+
+При переносе существующего стенда переместите frontend `.env` в backend
+`.env.compose`, а frontend `.env.stand` — в backend `.env.stand`.
+По умолчанию имя проекта осталось `tvoyvybor-frontend`, чтобы сохранить
+том `postgres_data`. Если стенд запускался с `-p`, указывайте то же имя
+во всех командах. Например:
+
+```sh
+docker compose -p tvoyvybor-stand --env-file .env.stand up -d --build --wait
+docker compose -p tvoyvybor-stand --env-file .env.stand stop
+```
+
+`docker compose --env-file .env.compose stop` останавливает сервисы с
+сохранением данных. Значения `POSTGRES_*` при повторном запуске не меняют
+учётные данные уже инициализированной базы.
+
+Для pre-stage настройте HTTPS на входном прокси хоста и направьте весь трафик
+домена, включая `/api/*`, на порт frontend. Укажите HTTPS-origin в
+`CORS_ORIGINS` и задайте отдельные реквизиты БД и JWT-секрет. Оставьте
+`VITE_API_BASE_URL=/api` для API на том же домене.
+
+## Локальный запуск без контейнера API
+
+Для PostgreSQL можно запустить только сервис базы:
+
+```sh
+docker compose --env-file .env.compose up -d --wait db
+```
+
+Установите Python 3.12+ и подготовьте локальное окружение:
 
 ```sh
 python3 -m venv .venv  # только если окружения ещё нет
@@ -111,9 +184,7 @@ Enum прогресса содержит `locked`, `available`, `active`, `compl
 опубликованных заданий одной командой после миграций:
 
 ```sh
-cd ../tvoyvybor-frontend
-docker compose build backend
-docker compose run --rm backend python -m scripts.seed_stage3
+docker compose --env-file .env.compose run --build --rm backend python -m scripts.seed_stage3
 ```
 
 Команда повторяема: уже созданные задания не дублируются. Она не создаёт
@@ -124,8 +195,7 @@ docker compose run --rm backend python -m scripts.seed_stage3
 После миграций полный демонстрационный набор этапа 6 создаётся командой:
 
 ```sh
-cd ../tvoyvybor-frontend
-docker compose run --rm backend python -m scripts.seed_stage6
+docker compose --env-file .env.compose run --rm backend python -m scripts.seed_stage6
 ```
 
 Команда добавляет по четыре опубликованных сценария с одним `choice`-заданием
@@ -225,10 +295,10 @@ docker compose run --rm backend python -m scripts.seed_stage6
 python -m scripts.seed_minigames
 ```
 
-При запуске через Compose выполните из каталога frontend:
+При запуске через Compose выполните из каталога backend:
 
 ```sh
-docker compose run --rm backend python -m scripts.seed_minigames
+docker compose --env-file .env.compose run --rm backend python -m scripts.seed_minigames
 ```
 
 Команда идемпотентна, публикует по две ситуации в Backend, Frontend и Analytics,
@@ -286,7 +356,7 @@ exec/eval, импортов, произвольных вызовов и дост
 Награды выдаются в существующее приложение достижений; итоговый отчёт и
 рекомендация используют новый источник `quest-experience` при его наличии.
 
-Проверки: `pytest -q tests/test_minigames.py` и общий набор из раздела выше.
+Проверки: `pytest -q tests/integration/test_minigames.py` и общий набор из раздела выше.
 
 Редактирование `property`, `draft` и `draft-repair` не увеличивает число
 попыток. `failed_checks` отделён от проверок. Responsive проверяет геометрию
