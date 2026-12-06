@@ -73,8 +73,27 @@ def test_ranking_preserves_equal_priority_and_deduplicates_evidence():
     ranked = rank_cards(items, direction_result, {})
     assert [c["code"] for c in ranked] == ["backend", "frontend"]
     assert [c["priority"] for c in ranked] == ["primary", "additional"]
+    assert [c["rank_group"] for c in ranked] == [1, 2]
     tied = rank_cards([card("frontend"), card("backend")], {"kind": "none"}, {})
     assert all(c["priority"] == "primary" for c in tied)
+    assert [c["rank_group"] for c in tied] == [1, 1]
+
+
+def test_distinct_additional_ranks_do_not_imply_a_tie():
+    items = [
+        card("backend", [observation(1, "coding"), observation(2, "coding")]),
+        card("frontend", [observation(3, "interface"), observation(4, "interface")]),
+        card("qa", [observation(5, "verification")]),
+        card("system"),
+    ]
+    ranked = rank_cards(items, {"kind": "direction", "codes": ["backend"]}, {})
+    assert [c["rank_group"] for c in ranked] == [1, 2, 3, 4]
+    assert [c["priority"] for c in ranked] == [
+        "primary",
+        "additional",
+        "additional",
+        "additional",
+    ]
 
 
 def test_refusal_to_repeat_is_explained_without_changing_interest():

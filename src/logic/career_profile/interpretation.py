@@ -133,7 +133,13 @@ def rank_cards(cards: list[CareerCard], orientation, repeat):
     ranked = sorted(
         cards, key=lambda card: tuple(-int(v) for v in rank(card)) + (card["code"],)
     )
-    best = rank(ranked[0]) if ranked else None
+    previous = None
+    group = 0
     for card in ranked:
-        card["priority"] = "primary" if rank(card) == best else "additional"
+        current = rank(card)
+        if current != previous:
+            group += 1
+            previous = current
+        card["priority"] = "primary" if group == 1 else "additional"
+        card["rank_group"] = group
     return ranked

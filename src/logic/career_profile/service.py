@@ -912,19 +912,22 @@ def recommend_development(
             " Ответы опроса и практические впечатления различаются; сравни их."
         )
 
-    if not leaders and (not orientation or orientation["kind"] == "none"):
+    reason_advice = {
+        "knowledge": "попробуй изучить основы и затем оценить впечатления ещё раз",
+        "difficulty": "попробуй более доступный формат знакомства с заданиями",
+        "interface": "неудобство интерфейса могло повлиять на впечатление",
+    }
+    for direction in directions:
         reasons = {
             o["reason"]
-            for direction in directions
             for trial in direction["trials"]
             for o in trial["observations"]
-            if o["rating"] <= 2 and o.get("reason")
+            if o["rating"] <= 2 and o.get("reason") in reason_advice
         }
-        if "knowledge" in reasons:
-            explanation += " Начни с основ и затем оцени впечатления ещё раз."
-        if "difficulty" in reasons:
-            explanation += " Попробуй более доступный формат знакомства с заданиями."
-        if "interface" in reasons:
-            explanation += " Неудобство интерфейса могло повлиять на впечатление."
+        if reasons:
+            advice = "; ".join(
+                reason_advice[reason] for reason in reason_advice if reason in reasons
+            )
+            explanation += f" В направлении {direction['title']}: {advice}."
 
     return {"quest_id": None, "title": title, "explanation": explanation}

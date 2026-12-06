@@ -132,6 +132,7 @@ class CareerCard(TypedDict):
     question_contexts: list[str]
     source_ids: NotRequired[list[str]]
     priority: NotRequired[Literal["primary", "additional", "other"]]
+    rank_group: NotRequired[int]
 
 
 class CareerOrientation(TypedDict):
