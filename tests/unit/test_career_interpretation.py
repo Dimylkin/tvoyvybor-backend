@@ -175,6 +175,56 @@ def test_rank_compares_profile_actions_not_coverage_or_catalog_order():
     ]
 
 
+def test_low_second_action_does_not_promote_a_career():
+    data = {**observation(1, "data"), "kind": "data"}
+    business = {**observation(2, "users"), "kind": "interview"}
+    cards = [card("analytics", [data]), card("business", [business])]
+    orientation = {"kind": "direction", "codes": ["analytics"]}
+    tied = rank_cards(cards, orientation, {}, [data, business])
+    assert [item["rank_group"] for item in tied] == [1, 1]
+    low = {**observation(1, "investigation"), "kind": "data", "rating": 1}
+    ranked = rank_cards(cards, orientation, {}, [data, business, low])
+    assert ranked[0]["code"] == "business"
+    assert ranked[1]["rank_group"] > ranked[0]["rank_group"]
+
+
+def test_missing_strength_does_not_count_as_zero():
+    data = {**observation(1, "data"), "kind": "data"}
+    cards = [card("analytics", [data]), card("business", [observation(2, "users")])]
+    ranked = rank_cards(cards, {"kind": "none"}, {}, [data])
+    assert [item["rank_group"] for item in ranked] == [1, 1]
+
+
+def test_negative_key_actions_exclude_direction_and_its_guidance():
+    frontend = direction("frontend", 3.5)
+    observations = [
+        {**observation(3, "interface"), "kind": "responsive", "rating": 2},
+        {**observation(4, "interface"), "kind": "ux", "rating": 2},
+        {**observation(3, "verification"), "kind": "responsive"},
+        {**observation(4, "users"), "kind": "ux"},
+    ]
+    result = interpret_profile(
+        [frontend], [], all_completed=True, observations=observations
+    )
+    assert result["kind"] == "none"
+    assert frontend["score"] == 3.5
+    guidance = recommend_development([frontend], ["frontend"], [], result)
+    assert "Frontend" not in guidance["title"]
+    assert "интерфейс" not in guidance["explanation"].lower()
+
+
+def test_negative_absolute_survey_prevents_positive_practice_highlight():
+    traits = {"interfaces": {"game": 5, "questionnaire": None}}
+    survey = {
+        "comparative": {},
+        "choices": {},
+        "absolute": {"q1": {"signals": ["interfaces"], "value": 1}},
+    }
+    assert positive_traits(traits, survey) == []
+    assert traits["interfaces"]["game"] == 5
+    assert survey["absolute"]["q1"]["value"] == 1
+
+
 def test_practice_conflict_is_not_a_highlighted_trait():
     results = {
         "comparative": {"code": {"evidence": [{"question_id": "q1", "value": 1}]}},

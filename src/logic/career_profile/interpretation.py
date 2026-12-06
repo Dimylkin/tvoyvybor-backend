@@ -12,11 +12,18 @@ ORIENTATION_TITLES = {
 }
 
 
-def interpret_profile(directions, cards, *, all_completed):
+def interpret_profile(directions, cards, *, all_completed, observations=()):
     qualified = [
         d
         for d in directions
-        if d["sufficient"] and d["score"] is not None and d["score"] >= STRONG_PRACTICE
+        if d["sufficient"]
+        and d["score"] is not None
+        and d["score"] >= STRONG_PRACTICE
+        and not (
+            all(contradicts_career(code, observations) for code in codes)
+            if (codes := {"analytics": ("analytics", "business")}.get(d["code"]))
+            else contradicts_career(d["code"], observations)
+        )
     ]
     maximum = max((d["score"] for d in qualified), default=None)
     leaders = [d for d in qualified if d["score"] == maximum]
@@ -215,7 +222,7 @@ def rank_cards(cards: list[CareerCard], orientation, repeat, observations=None):
         "business": "analytics",
     }
 
-    def rank(card):
+    def strength(card):
         evidence = card["evidence"]
         relevant = [
             o
@@ -226,12 +233,18 @@ def rank_cards(cards: list[CareerCard], orientation, repeat, observations=None):
         for o in relevant:
             by_quest.setdefault(o["quest_id"], []).append(o["rating"])
         means = [sum(values) / len(values) for values in by_quest.values()]
-        strength = rounded(sum(means) / len(means)) if len(relevant) >= 2 else 0
+        return rounded(sum(means) / len(means)) if means else None
+
+    strengths = {card["code"]: strength(card) for card in cards}
+    comparable_strengths = all(value is not None for value in strengths.values())
+
+    def rank(card):
+        evidence = card["evidence"]
         quests = {o["quest_id"] for o in evidence}
         questions = {q["question_id"] for q in card["question_evidence"]}
         return (
             direction_match.get(card["code"]) in direction_codes,
-            strength,
+            strengths[card["code"]] if comparable_strengths else 0,
             len({(o["quest_id"], o["code"]) for o in evidence}) >= 2,
             bool(quests and questions),
             min(len(quests) + len(questions), 2),
@@ -290,10 +303,17 @@ def positive_traits(traits, survey_result):
                 for x in survey_result["absolute"].values()
             )
         )
+        absolute_negative = bool(
+            survey_result
+            and any(
+                trait in x["signals"] and x["value"] <= 2
+                for x in survey_result["absolute"].values()
+            )
+        )
         survey_positive = (
             absolute or len(questions) >= 2 or (value.get("questionnaire") or 0) >= 4
         )
-        if game is not None and game < 4:
+        if (game is not None and game < 4) or absolute_negative:
             continue
         if (game is not None and game >= 4) or survey_positive:
             selected.append(

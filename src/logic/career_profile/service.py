@@ -359,7 +359,9 @@ def career_profile(
         question_evidence,
         completed_quests,
     )
-    orientation = interpret_profile(directions, cards, all_completed=all_completed)
+    orientation = interpret_profile(
+        directions, cards, all_completed=all_completed, observations=observations
+    )
     cards = rank_cards(cards, orientation, repeat, observations)
     next_step = (
         recommend_development(directions, leaders, cards, orientation, repeat)
@@ -838,8 +840,8 @@ def recommend_development(
     repeat=None,
 ) -> NextStep:
     """Suggest learning paths using the existing results after all campus trials."""
-    if orientation and orientation["kind"] == "direction":
-        leaders = orientation["codes"]
+    if orientation:
+        leaders = orientation["codes"] if orientation["kind"] == "direction" else []
     if not leaders and orientation and orientation["kind"] in ("local", "survey"):
         names = [c["title"] for c in cards if c["code"] in orientation["codes"]]
         title = "Познакомься с заинтересовавшими профессиями"
