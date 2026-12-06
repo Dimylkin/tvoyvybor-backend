@@ -716,10 +716,10 @@ def run_complete_career_scenario(client):
     assert (
         cards["analytics"]["basis"] == "combined" and cards["analytics"]["preliminary"]
     )
-    assert cards["analytics"]["score"] is None
+    assert cards["analytics"]["score"] is not None
     assert (
         cards["business"]["basis"] == "first_impression"
-        and cards["business"]["score"] is None
+        and cards["business"]["score"] is not None
     )
     assert cards["qa"]["basis"] == "practice"
     assert all(

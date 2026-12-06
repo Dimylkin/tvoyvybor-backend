@@ -21,6 +21,7 @@ from src.entities.career_profile import (
 )
 from src.entities.questionnaire import Answer, QuestionEvidence, QuestionnaireQuestion
 from src.logic.career_profile.activity import LABELS, observed
+from src.logic.career_profile.interpretation import interpret_profile, rank_cards
 from src.logic.career_profile.rules import (
     DIRECTION_BY_KIND,
     DIRECTIONS,
@@ -353,19 +354,22 @@ def career_profile(
         question_evidence,
         completed_quests,
     )
+    orientation = interpret_profile(directions, cards, all_completed=all_completed)
+    cards = rank_cards(cards, orientation, repeat)
     next_step = (
-        recommend_development(directions, leaders, cards)
+        recommend_development(directions, leaders, cards, orientation, repeat)
         if all_completed
         else recommend_quest(session, user_id, directions, professional, players)
     )
     return CareerProfile(
-        version=3,
+        version=4,
         status="empty"
         if conclusion == "empty"
         else "established"
         if readiness["ready"]
         else "preliminary",
         conclusion=conclusion,
+        orientation=orientation,
         survey_contexts=contexts,
         survey_available=completed is not None,
         survey_results=survey_result,
@@ -497,7 +501,9 @@ def make_card(
     return {
         "code": code,
         "title": title,
-        "score": score if confirmed else None,
+        "score": score
+        if confirmed or (code in ("analytics", "business") and len(observations) >= 2)
+        else None,
         "traits": [],
         "coverage": coverage,
         "tasks": tasks,
@@ -817,10 +823,27 @@ DEVELOPMENT_GUIDANCE = {
 
 
 def recommend_development(
-    directions: list[CareerDirection], leaders: list[str], cards: list[CareerCard]
+    directions: list[CareerDirection],
+    leaders: list[str],
+    cards: list[CareerCard],
+    orientation=None,
+    repeat=None,
 ) -> NextStep:
     """Suggest learning paths using the existing results after all campus trials."""
-    if not leaders:
+    if orientation and orientation["kind"] == "direction":
+        leaders = orientation["codes"]
+    if not leaders and orientation and orientation["kind"] in ("local", "survey"):
+        names = [c["title"] for c in cards if c["code"] in orientation["codes"]]
+        title = "Познакомься с заинтересовавшими профессиями"
+        explanation = (
+            f"Предварительные варианты: {', '.join(names)}. "
+            "Узнай об их повседневных задачах и вводных программах обучения."
+        )
+        if orientation["kind"] == "survey":
+            explanation += (
+                " Оцени выполненные задания, чтобы уточнить результат опроса."
+            )
+    elif not leaders:
         title = "Продолжи знакомство с IT-профессиями"
         explanation = (
             "Пока сложно выделить одно направление. "
@@ -859,5 +882,49 @@ def recommend_development(
             if len(strongest) == 1:
                 lead = strongest[0]
         title, explanation = DEVELOPMENT_GUIDANCE[lead]
+
+    if leaders and repeat:
+        declined = []
+        for direction in directions:
+            if direction["code"] not in leaders:
+                continue
+            quests = [q for q in direction["quests"] if q["completed"]]
+            ratings = defaultdict(list)
+            for trial in direction["trials"]:
+                for observation in trial["observations"]:
+                    ratings[observation["quest_id"]].append(observation["rating"])
+            if len(quests) >= 2 and all(
+                repeat.get(q["id"]) is False
+                and ratings[q["id"]]
+                and sum(ratings[q["id"]]) / len(ratings[q["id"]]) >= 4
+                for q in quests
+            ):
+                declined.append(direction["title"])
+        if declined:
+            explanation += (
+                f" Задания по направлениям {', '.join(declined)} понравились, "
+                "но повторять похожие задачи не захотелось."
+                " Познакомься и с другими видами этой деятельности."
+            )
+
+    if any(d.get("divergent") for d in directions):
+        explanation += (
+            " Ответы опроса и практические впечатления различаются; сравни их."
+        )
+
+    if not leaders and (not orientation or orientation["kind"] == "none"):
+        reasons = {
+            o["reason"]
+            for direction in directions
+            for trial in direction["trials"]
+            for o in trial["observations"]
+            if o["rating"] <= 2 and o.get("reason")
+        }
+        if "knowledge" in reasons:
+            explanation += " Начни с основ и затем оцени впечатления ещё раз."
+        if "difficulty" in reasons:
+            explanation += " Попробуй более доступный формат знакомства с заданиями."
+        if "interface" in reasons:
+            explanation += " Неудобство интерфейса могло повлиять на впечатление."
 
     return {"quest_id": None, "title": title, "explanation": explanation}

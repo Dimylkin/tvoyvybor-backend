@@ -176,7 +176,7 @@ def practice(
             if comparable
             and d["score"] is not None
             and d["score"] >= STRONG_PRACTICE
-            and rounded(maximum - d["score"]) <= LEADER_MARGIN
+            and d["score"] == maximum
         ]
         if maximum is not None
         else []
