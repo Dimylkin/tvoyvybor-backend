@@ -1,4 +1,9 @@
-from src.logic.career_profile.interpretation import interpret_profile, rank_cards
+from src.logic.career_profile.interpretation import (
+    contradicts_career,
+    interpret_profile,
+    positive_traits,
+    rank_cards,
+)
 from src.logic.career_profile.service import recommend_development
 
 
@@ -147,3 +152,97 @@ def test_survey_conflict_in_nonleading_direction_is_explained():
     frontend = direction("frontend", 5)
     result = recommend_development([backend, frontend], ["frontend"], [])
     assert "опроса и практические впечатления различаются" in result["explanation"]
+
+
+def test_rank_compares_profile_actions_not_coverage_or_catalog_order():
+    data = [
+        {**observation(1, code), "kind": "data"} for code in ("data", "investigation")
+    ]
+    business = [
+        {**observation(2, code), "kind": "interview", "rating": 4}
+        for code in ("users", "requirements")
+    ]
+    cards = [card("business", business), card("analytics", data)]
+    orientation = {"kind": "direction", "codes": ["analytics"]}
+    first = rank_cards(cards, orientation, {}, data + business)
+    assert [c["code"] for c in first] == ["analytics", "business"]
+    assert first[0]["rank_group"] < first[1]["rank_group"]
+    other = rank_cards(
+        list(reversed(cards)), orientation, {}, list(reversed(data + business))
+    )
+    assert [(c["code"], c["rank_group"]) for c in first] == [
+        (c["code"], c["rank_group"]) for c in other
+    ]
+
+
+def test_practice_conflict_is_not_a_highlighted_trait():
+    results = {
+        "comparative": {"code": {"evidence": [{"question_id": "q1", "value": 1}]}},
+        "choices": {},
+        "absolute": {},
+    }
+    traits = {
+        "code": {"game": 1, "questionnaire": None},
+        "testing": {"game": 5, "questionnaire": None},
+    }
+    assert positive_traits(traits, results) == ["testing"]
+    assert positive_traits({}, results) == []
+
+
+def test_insufficient_and_low_states_are_distinct():
+    assert (
+        interpret_profile([direction("backend", None, False)], [], all_completed=False)[
+            "title"
+        ]
+        == "Пока недостаточно данных"
+    )
+    assert (
+        interpret_profile([direction("backend", 2, False)], [], all_completed=False)[
+            "title"
+        ]
+        == "Первые впечатления"
+    )
+    assert (
+        interpret_profile([direction("backend", 2, True)], [], all_completed=True)[
+            "title"
+        ]
+        == "Пока ни одно направление не заинтересовало"
+    )
+
+
+def test_negative_career_evidence_rejects_unsupported_recommendation():
+    ratings = [
+        {"quest_id": 1, "kind": "data", "code": "data", "rating": 1},
+        {"quest_id": 1, "kind": "data", "code": "investigation", "rating": 2},
+    ]
+    assert contradicts_career("analytics", ratings)
+    assert not contradicts_career("business", ratings)
+    mixed = [
+        {"quest_id": 1, "kind": "diagnosis", "code": "coding", "rating": 5},
+        {"quest_id": 2, "kind": "code", "code": "coding", "rating": 5},
+        {"quest_id": 3, "kind": "responsive", "code": "interface", "rating": 1},
+        {"quest_id": 4, "kind": "ux", "code": "interface", "rating": 2},
+    ]
+    assert contradicts_career("fullstack", mixed)
+
+
+def test_verification_alone_does_not_imply_interest_in_writing_code():
+    evidence = [{"code": "verification"}]
+    traits = {
+        "code": {"game": 5, "questionnaire": None, "evidence": evidence},
+        "testing": {"game": 5, "questionnaire": None, "evidence": evidence},
+    }
+    assert positive_traits(traits, None) == ["testing"]
+
+
+def test_local_recommendation_mentions_refusal_without_changing_scores():
+    data = [observation(1, "data"), observation(1, "investigation")]
+    cards = [{**card("analytics", data), "title": "Аналитик данных"}]
+    result = recommend_development(
+        [direction("analytics", 2.5)],
+        [],
+        cards,
+        {"kind": "local", "codes": ["analytics"]},
+        {1: False},
+    )
+    assert "не захотелось повторять" in result["explanation"]

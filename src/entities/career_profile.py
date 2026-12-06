@@ -164,6 +164,7 @@ class CareerProfile:
     rated_quests: int
     questionnaire: QuestionnaireState
     traits: dict[str, RatingTrait]
+    highlighted_traits: list[str]
     directions: list[CareerDirection]
     leaders: list[str]
     careers: list[CareerCard]

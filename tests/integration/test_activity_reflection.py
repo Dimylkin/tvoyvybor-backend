@@ -601,6 +601,7 @@ def run_complete_career_scenario(client):
         assert saved.status_code == 200, saved.text
     initial = profile(client)["career_profile"]
     assert not initial["survey_available"]
+    assert initial["orientation"]["title"] == "Пока недостаточно данных"
     assert initial["practice_readiness"]["total_quests"] == 6
     completed = client.post(
         base + "/complete",
@@ -680,6 +681,7 @@ def run_complete_career_scenario(client):
         assert action(client, qid, "finish").status_code == 200
 
     established = profile(client)["career_profile"]
+    assert "interfaces" not in established["highlighted_traits"]
     assert established["status"] == "established"
     assert established["practice_readiness"] == {
         "ready": True,

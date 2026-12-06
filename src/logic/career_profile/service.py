@@ -21,7 +21,12 @@ from src.entities.career_profile import (
 )
 from src.entities.questionnaire import Answer, QuestionEvidence, QuestionnaireQuestion
 from src.logic.career_profile.activity import LABELS, observed
-from src.logic.career_profile.interpretation import interpret_profile, rank_cards
+from src.logic.career_profile.interpretation import (
+    contradicts_career,
+    interpret_profile,
+    positive_traits,
+    rank_cards,
+)
 from src.logic.career_profile.rules import (
     DIRECTION_BY_KIND,
     DIRECTIONS,
@@ -355,7 +360,7 @@ def career_profile(
         completed_quests,
     )
     orientation = interpret_profile(directions, cards, all_completed=all_completed)
-    cards = rank_cards(cards, orientation, repeat)
+    cards = rank_cards(cards, orientation, repeat, observations)
     next_step = (
         recommend_development(directions, leaders, cards, orientation, repeat)
         if all_completed
@@ -377,6 +382,7 @@ def career_profile(
         rated_quests=len(rated_quests),
         questionnaire=state,
         traits=traits,
+        highlighted_traits=positive_traits(traits, survey_result),
         directions=directions,
         leaders=leaders,
         careers=cards,
@@ -588,7 +594,9 @@ def career_cards(
             )
         )
     cards.extend(adjacent_cards(observations, survey_result, question_evidence))
-    return cards
+    return [
+        card for card in cards if not contradicts_career(card["code"], observations)
+    ]
 
 
 def adjacent_cards(observations, survey_result, question_evidence):
@@ -907,6 +915,20 @@ def recommend_development(
                 " Познакомься и с другими видами этой деятельности."
             )
 
+    if not leaders and orientation and orientation["kind"] == "local" and repeat:
+        declined = []
+        for card in cards:
+            if card["code"] not in orientation["codes"]:
+                continue
+            quests = {o["quest_id"] for o in card["evidence"] if o["rating"] >= 4}
+            if quests and all(repeat.get(qid) is False for qid in quests):
+                declined.append(card["title"])
+        if declined:
+            explanation += (
+                " Понравившиеся задания не захотелось повторять; "
+                "познакомься с другими задачами этих профессий."
+            )
+
     if any(d.get("divergent") for d in directions):
         explanation += (
             " Ответы опроса и практические впечатления различаются; сравни их."
@@ -917,7 +939,7 @@ def recommend_development(
         "difficulty": "попробуй более доступный формат знакомства с заданиями",
         "interface": "неудобство интерфейса могло повлиять на впечатление",
     }
-    for direction in directions:
+    for direction in sorted(directions, key=lambda item: item["code"]):
         reasons = {
             o["reason"]
             for trial in direction["trials"]
@@ -925,9 +947,10 @@ def recommend_development(
             if o["rating"] <= 2 and o.get("reason") in reason_advice
         }
         if reasons:
-            advice = "; ".join(
+            advice = next(
                 reason_advice[reason] for reason in reason_advice if reason in reasons
             )
             explanation += f" В направлении {direction['title']}: {advice}."
+            break
 
     return {"quest_id": None, "title": title, "explanation": explanation}

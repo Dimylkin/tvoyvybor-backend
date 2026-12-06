@@ -3,6 +3,14 @@
 from src.entities.career_profile import CareerCard, CareerOrientation
 from src.logic.career_profile.rules import LEADER_MARGIN, STRONG_PRACTICE, rounded
 
+ORIENTATION_TITLES = {
+    "analytics": "Аналитика данных",
+    "business": "Бизнес-анализ",
+    "qa": "Тестирование и QA",
+    "backend": "Программирование",
+    "frontend": "Frontend-разработка",
+}
+
 
 def interpret_profile(directions, cards, *, all_completed):
     qualified = [
@@ -44,12 +52,13 @@ def interpret_profile(directions, cards, *, all_completed):
         if len(distinct_actions) >= 2:
             supported.append(card)
     if supported:
-        activities = list(
-            dict.fromkeys(
+        supported.sort(key=lambda card: card["code"])
+        activities = sorted(
+            {
                 item.get("activity", item["code"]).lower()
                 for card in supported
                 for item in card["evidence"]
-            )
+            }
         )
         contrast = any(
             o["rating"] <= 2
@@ -60,7 +69,11 @@ def interpret_profile(directions, cards, *, all_completed):
         return CareerOrientation(
             kind="local",
             codes=[card["code"] for card in supported],
-            title="Интерес к отдельным занятиям",
+            title=ORIENTATION_TITLES.get(
+                supported[0]["code"], "Интерес к отдельным занятиям"
+            )
+            if len(supported) == 1
+            else "Интерес к отдельным занятиям",
             explanation=(
                 f"Тебе понравилось: {', '.join(activities[:3])}. "
                 f"Предварительные варианты: {', '.join(c['title'] for c in supported)}."
@@ -70,32 +83,69 @@ def interpret_profile(directions, cards, *, all_completed):
             additional_directions=[],
             close_directions=[],
         )
-    survey = [card for card in cards if card["question_evidence"]]
+    survey = sorted(
+        (card for card in cards if card["question_evidence"]),
+        key=lambda card: card["code"],
+    )
     if survey:
+        survey_topics = sorted(
+            {
+                q.get("title", "")
+                for card in survey
+                for q in card["question_evidence"]
+                if q.get("title")
+            }
+        )
         return CareerOrientation(
             kind="survey",
             codes=[card["code"] for card in survey],
-            title="Интересы по результатам опроса",
+            title=(
+                f"{ORIENTATION_TITLES.get(survey[0]['code'], survey[0]['title'])}"
+                " — предварительный ориентир"
+            )
+            if len(survey) == 1
+            else "Интересы по результатам опроса",
             explanation=(
-                "Это предварительный ориентир по ответам; "
+                (
+                    f"По ответам о темах: {', '.join(survey_topics[:2])}. "
+                    if survey_topics
+                    else ""
+                )
+                + "Это предварительный ориентир по ответам; "
                 "впечатления от заданий помогут его уточнить."
             ),
             preliminary=True,
             additional_directions=[],
             close_directions=[],
         )
+    has_scores = any(d["score"] is not None for d in directions)
+    fully_rated = bool(directions) and all(d["sufficient"] for d in directions)
+    max_score = max(
+        (d["score"] for d in directions if d["score"] is not None), default=None
+    )
+    title = (
+        "Знакомство с IT завершено!"
+        if all_completed and not has_scores
+        else "Пока недостаточно данных"
+        if not has_scores
+        else "Первые впечатления"
+        if not fully_rated
+        else "Пока ни одно направление не заинтересовало"
+        if max_score <= 2.5
+        else "Пока нет выраженного предпочтения"
+    )
     return CareerOrientation(
         kind="none",
         codes=[],
-        title=(
-            "Знакомство с IT завершено!"
-            if all_completed and not any(d["score"] is not None for d in directions)
-            else "Пока без выраженного интереса"
-        ),
+        title=title,
         explanation=(
             "Ты познакомился с Backend, Frontend и аналитикой. "
             "Оцени впечатления или пройди опрос, чтобы уточнить интересы."
-            if all_completed and not any(d["score"] is not None for d in directions)
+            if all_completed and not has_scores
+            else "Пройди задания или опрос, чтобы узнать больше о своих интересах."
+            if not has_scores
+            else "Оцени другие действия, чтобы точнее понять свои интересы."
+            if not fully_rated
             else "Пока не выделился выраженный интерес. "
             "Можно продолжить знакомство с профессиями."
         ),
@@ -105,7 +155,55 @@ def interpret_profile(directions, cards, *, all_completed):
     )
 
 
-def rank_cards(cards: list[CareerCard], orientation, repeat):
+CAREER_ACTIONS = {
+    "backend": {
+        ("diagnosis", "coding"),
+        ("diagnosis", "investigation"),
+        ("code", "coding"),
+    },
+    "frontend": {("responsive", "interface"), ("ux", "interface")},
+    "analytics": {("data", "data"), ("data", "investigation")},
+    "business": {("interview", "users"), ("interview", "requirements")},
+    "qa": {
+        (kind, "verification") for kind in ("diagnosis", "code", "responsive", "data")
+    },
+    "fullstack": {
+        ("diagnosis", "coding"),
+        ("code", "coding"),
+        ("responsive", "interface"),
+        ("ux", "interface"),
+    },
+    "system": {("diagnosis", "investigation"), ("interview", "requirements")},
+    "uxresearch": {("ux", "users"), ("interview", "users")},
+    "design": {("responsive", "interface"), ("ux", "interface"), ("ux", "users")},
+}
+
+CAREER_REQUIRED_GROUPS = {
+    "fullstack": [
+        {("diagnosis", "coding"), ("code", "coding")},
+        {("responsive", "interface"), ("ux", "interface")},
+    ],
+    "design": [
+        {("responsive", "interface"), ("ux", "interface")},
+        {("ux", "users")},
+    ],
+    "system": [
+        {("diagnosis", "investigation")},
+        {("interview", "requirements")},
+    ],
+}
+
+
+def contradicts_career(code, observations):
+    groups = CAREER_REQUIRED_GROUPS.get(code, [CAREER_ACTIONS.get(code, set())])
+    for group in groups:
+        ratings = [o["rating"] for o in observations if (o["kind"], o["code"]) in group]
+        if len(ratings) >= 2 and sum(ratings) / len(ratings) <= 2.5:
+            return True
+    return False
+
+
+def rank_cards(cards: list[CareerCard], orientation, repeat, observations=None):
     """Rank evidence lexicographically; equal evidence keeps equal priority."""
     direction_codes = (
         set(orientation["codes"]) if orientation["kind"] == "direction" else set()
@@ -119,10 +217,21 @@ def rank_cards(cards: list[CareerCard], orientation, repeat):
 
     def rank(card):
         evidence = card["evidence"]
+        relevant = [
+            o
+            for o in (observations if observations is not None else evidence)
+            if (o.get("kind"), o["code"]) in CAREER_ACTIONS.get(card["code"], set())
+        ]
+        by_quest = {}
+        for o in relevant:
+            by_quest.setdefault(o["quest_id"], []).append(o["rating"])
+        means = [sum(values) / len(values) for values in by_quest.values()]
+        strength = rounded(sum(means) / len(means)) if len(relevant) >= 2 else 0
         quests = {o["quest_id"] for o in evidence}
         questions = {q["question_id"] for q in card["question_evidence"]}
         return (
             direction_match.get(card["code"]) in direction_codes,
+            strength,
             len({(o["quest_id"], o["code"]) for o in evidence}) >= 2,
             bool(quests and questions),
             min(len(quests) + len(questions), 2),
@@ -131,7 +240,7 @@ def rank_cards(cards: list[CareerCard], orientation, repeat):
         )
 
     ranked = sorted(
-        cards, key=lambda card: tuple(-int(v) for v in rank(card)) + (card["code"],)
+        cards, key=lambda card: tuple(-v for v in rank(card)) + (card["code"],)
     )
     previous = None
     group = 0
@@ -143,3 +252,57 @@ def rank_cards(cards: list[CareerCard], orientation, repeat):
         card["priority"] = "primary" if group == 1 else "additional"
         card["rank_group"] = group
     return ranked
+
+
+def positive_traits(traits, survey_result):
+    """Keep disagreement in details, not as an unqualified positive interest."""
+    candidates = set(traits)
+    if survey_result:
+        candidates |= set(survey_result["comparative"]) | set(survey_result["choices"])
+        candidates |= {
+            signal
+            for item in survey_result["absolute"].values()
+            for signal in item["signals"]
+        }
+    selected = []
+    for trait in candidates:
+        value = traits.get(trait, {})
+        game = value.get("game")
+        evidence = value.get("evidence", [])
+        if (
+            trait in {"code", "systems", "interfaces", "data"}
+            and evidence
+            and all(item["code"] == "verification" for item in evidence)
+        ):
+            game = None
+        comparative = (
+            survey_result["comparative"].get(trait, {}) if survey_result else {}
+        )
+        questions = {
+            x["question_id"] for x in comparative.get("evidence", []) if x["value"] > 0
+        }
+        if survey_result:
+            questions.update(survey_result["choices"].get(trait, []))
+        absolute = bool(
+            survey_result
+            and any(
+                trait in x["signals"] and x["value"] >= 4
+                for x in survey_result["absolute"].values()
+            )
+        )
+        survey_positive = (
+            absolute or len(questions) >= 2 or (value.get("questionnaire") or 0) >= 4
+        )
+        if game is not None and game < 4:
+            continue
+        if (game is not None and game >= 4) or survey_positive:
+            selected.append(
+                (
+                    trait,
+                    bool(game is not None and game >= 4 and survey_positive),
+                    game or 0,
+                    survey_positive,
+                )
+            )
+    selected.sort(key=lambda x: (-int(x[1]), -x[2], -int(x[3]), x[0]))
+    return [item[0] for item in selected]
