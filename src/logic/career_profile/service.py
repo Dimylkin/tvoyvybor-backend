@@ -362,6 +362,16 @@ def career_profile(
     orientation = interpret_profile(
         directions, cards, all_completed=all_completed, observations=observations
     )
+    if readiness["ready"] and orientation["kind"] == "direction":
+        leaders = orientation["codes"]
+        conclusion = "leaders"
+    elif conclusion == "leaders":
+        leaders = []
+        conclusion = (
+            orientation["kind"]
+            if orientation["kind"] in ("local", "survey")
+            else "no_clear_direction"
+        )
     cards = rank_cards(cards, orientation, repeat, observations)
     next_step = (
         recommend_development(directions, leaders, cards, orientation, repeat)

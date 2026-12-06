@@ -960,6 +960,41 @@ def test_v4_orientation_and_ranking_are_serialized_by_both_routes(games, scenari
             assert cards["frontend"]["rank_group"] == cards["backend"]["rank_group"]
 
 
+def test_contradicted_leader_is_removed_from_both_profile_routes(games):
+    for kind in ("diagnosis", "code", "responsive", "ux", "data", "interview"):
+        qid = start(games, kind)
+        solve(games, qid, kind)
+        finish_game(games, qid)
+        rate_game(games, qid, 2)
+        if kind in ("responsive", "ux"):
+            response = games.put(
+                f"/quests/{qid}/reflection-v2",
+                headers=headers(),
+                json={
+                    "request_id": str(uuid4()),
+                    "changes": [
+                        {
+                            "code": "verification" if kind == "responsive" else "users",
+                            "rating": 5,
+                        }
+                    ],
+                },
+            )
+            assert response.status_code == 200, response.text
+
+    for path in ("/activity-profile", "/final-report"):
+        response = games.get(path, headers=headers())
+        assert response.status_code == 200
+        career = response.json()["career_profile"]
+        frontend = next(d for d in career["directions"] if d["code"] == "frontend")
+        assert frontend["score"] == 3.5
+        assert career["leaders"] == []
+        assert career["conclusion"] == "no_clear_direction"
+        assert career["orientation"]["kind"] == "none"
+        assert "frontend" not in [card["code"] for card in career["careers"]]
+        assert "Frontend" not in career["next_step"]["title"]
+
+
 @pytest.mark.parametrize("local", [False, True])
 def test_low_rating_reason_is_explained_with_an_orientation(games, local):
     quests = {}

@@ -236,15 +236,16 @@ def rank_cards(cards: list[CareerCard], orientation, repeat, observations=None):
         return rounded(sum(means) / len(means)) if means else None
 
     strengths = {card["code"]: strength(card) for card in cards}
-    comparable_strengths = all(value is not None for value in strengths.values())
 
     def rank(card):
         evidence = card["evidence"]
         quests = {o["quest_id"] for o in evidence}
         questions = {q["question_id"] for q in card["question_evidence"]}
+        value = strengths[card["code"]]
         return (
             direction_match.get(card["code"]) in direction_codes,
-            strengths[card["code"]] if comparable_strengths else 0,
+            value is not None,
+            value if value is not None else 0,
             len({(o["quest_id"], o["code"]) for o in evidence}) >= 2,
             bool(quests and questions),
             min(len(quests) + len(questions), 2),

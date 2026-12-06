@@ -192,7 +192,25 @@ def test_missing_strength_does_not_count_as_zero():
     data = {**observation(1, "data"), "kind": "data"}
     cards = [card("analytics", [data]), card("business", [observation(2, "users")])]
     ranked = rank_cards(cards, {"kind": "none"}, {}, [data])
-    assert [item["rank_group"] for item in ranked] == [1, 1]
+    assert [item["code"] for item in ranked] == ["analytics", "business"]
+    assert [item["rank_group"] for item in ranked] == [1, 2]
+
+
+def test_survey_only_card_does_not_hide_difference_between_practice_scores():
+    data = [
+        {**observation(1, code), "kind": "data"} for code in ("data", "investigation")
+    ]
+    business = [
+        {**observation(2, code), "kind": "interview", "rating": 4}
+        for code in ("users", "requirements")
+    ]
+    cards = [card("analytics", data), card("business", business)]
+    survey = card("frontend", questions=[{"question_id": "q1"}])
+    orientation = {"kind": "direction", "codes": ["analytics"]}
+    for order in (cards + [survey], [survey] + list(reversed(cards))):
+        ranked = rank_cards(order, orientation, {}, data + business)
+        groups = {item["code"]: item["rank_group"] for item in ranked}
+        assert groups["analytics"] < groups["business"]
 
 
 def test_negative_key_actions_exclude_direction_and_its_guidance():
