@@ -93,7 +93,7 @@ def test_inclusive_leader_thresholds_use_rounded_display_values():
     ]
     directions, leaders, _ = completed_practice(items, set())
     assert directions[0]["score"] == 4.4
-    assert leaders == ["backend", "frontend"]
+    assert leaders == ["backend"]
 
 
 def test_trials_have_equal_weight_and_analytics_keeps_branches():

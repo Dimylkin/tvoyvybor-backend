@@ -131,6 +131,18 @@ class CareerCard(TypedDict):
     question_evidence: list[QuestionEvidence]
     question_contexts: list[str]
     source_ids: NotRequired[list[str]]
+    priority: NotRequired[Literal["primary", "additional", "other"]]
+    rank_group: NotRequired[int]
+
+
+class CareerOrientation(TypedDict):
+    kind: Literal["direction", "local", "survey", "none"]
+    codes: list[str]
+    title: str
+    explanation: str
+    preliminary: bool
+    additional_directions: list[str]
+    close_directions: list[str]
 
 
 class NextStep(TypedDict):
@@ -144,6 +156,7 @@ class CareerProfile:
     version: int
     status: Literal["empty", "preliminary", "established"]
     conclusion: Conclusion
+    orientation: CareerOrientation
     survey_contexts: dict[str, SurveyContext]
     survey_available: bool
     survey_results: StructuredResults | None
@@ -151,6 +164,7 @@ class CareerProfile:
     rated_quests: int
     questionnaire: QuestionnaireState
     traits: dict[str, RatingTrait]
+    highlighted_traits: list[str]
     directions: list[CareerDirection]
     leaders: list[str]
     careers: list[CareerCard]

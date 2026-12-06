@@ -601,6 +601,7 @@ def run_complete_career_scenario(client):
         assert saved.status_code == 200, saved.text
     initial = profile(client)["career_profile"]
     assert not initial["survey_available"]
+    assert initial["orientation"]["title"] == "Пока недостаточно данных"
     assert initial["practice_readiness"]["total_quests"] == 6
     completed = client.post(
         base + "/complete",
@@ -680,6 +681,7 @@ def run_complete_career_scenario(client):
         assert action(client, qid, "finish").status_code == 200
 
     established = profile(client)["career_profile"]
+    assert "interfaces" not in established["highlighted_traits"]
     assert established["status"] == "established"
     assert established["practice_readiness"] == {
         "ready": True,
@@ -716,10 +718,10 @@ def run_complete_career_scenario(client):
     assert (
         cards["analytics"]["basis"] == "combined" and cards["analytics"]["preliminary"]
     )
-    assert cards["analytics"]["score"] is None
+    assert cards["analytics"]["score"] is not None
     assert (
         cards["business"]["basis"] == "first_impression"
-        and cards["business"]["score"] is None
+        and cards["business"]["score"] is not None
     )
     assert cards["qa"]["basis"] == "practice"
     assert all(
@@ -904,6 +906,135 @@ def test_final_report_updates_after_six_trials_and_rating_change(games):
     isolated = games.get("/final-report", headers=headers(2)).json()
     assert isolated["completed_task_count"] == 0
     assert isolated["career_profile"]["leaders"] == []
+
+
+@pytest.mark.parametrize("scenario", ["close", "equal", "partial"])
+def test_v4_orientation_and_ranking_are_serialized_by_both_routes(games, scenario):
+    quests = {}
+    for kind in ("diagnosis", "code", "responsive", "ux", "data", "interview"):
+        quest_id = start(games, kind)
+        quests[kind] = quest_id
+        solve(games, quest_id, kind)
+        finish_game(games, quest_id)
+        if scenario == "partial" and kind in ("data", "interview"):
+            continue
+        rating = 2 if kind in ("data", "interview") else 5
+        if scenario == "partial" and kind in ("responsive", "ux"):
+            rating = 4
+        if scenario == "close" and kind in ("code", "responsive", "ux"):
+            rating = 4
+        rate_game(games, quest_id, rating)
+    if scenario == "close":
+        result = games.put(
+            f"/quests/{quests['responsive']}/reflection-v2",
+            headers=headers(),
+            json={
+                "request_id": str(uuid4()),
+                "changes": [{"code": "verification", "rating": 5}],
+            },
+        )
+        assert result.status_code == 200
+    for path in ("/activity-profile", "/final-report"):
+        response = games.get(path, headers=headers())
+        assert response.status_code == 200
+        result = response.json()["career_profile"]
+        orientation = result["orientation"]
+        assert result["version"] == 4
+        assert orientation["kind"] == "direction"
+        assert orientation["codes"] == (
+            ["backend", "frontend"] if scenario == "equal" else ["backend"]
+        )
+        assert orientation["preliminary"] is (scenario == "partial")
+        assert orientation["close_directions"] == (
+            ["frontend"] if scenario == "close" else []
+        )
+        cards = {card["code"]: card for card in result["careers"]}
+        assert cards["backend"]["priority"] == "primary"
+        assert cards["backend"]["rank_group"] == 1
+        assert all(isinstance(card["rank_group"], int) for card in cards.values())
+        if scenario == "close":
+            assert cards["frontend"]["priority"] == "additional"
+            assert cards["frontend"]["rank_group"] > 1
+        if scenario == "equal":
+            assert cards["frontend"]["priority"] == "primary"
+            assert cards["frontend"]["rank_group"] == cards["backend"]["rank_group"]
+
+
+def test_contradicted_leader_is_removed_from_both_profile_routes(games):
+    for kind in ("diagnosis", "code", "responsive", "ux", "data", "interview"):
+        qid = start(games, kind)
+        solve(games, qid, kind)
+        finish_game(games, qid)
+        rate_game(games, qid, 2)
+        if kind in ("responsive", "ux"):
+            response = games.put(
+                f"/quests/{qid}/reflection-v2",
+                headers=headers(),
+                json={
+                    "request_id": str(uuid4()),
+                    "changes": [
+                        {
+                            "code": "verification" if kind == "responsive" else "users",
+                            "rating": 5,
+                        }
+                    ],
+                },
+            )
+            assert response.status_code == 200, response.text
+
+    for path in ("/activity-profile", "/final-report"):
+        response = games.get(path, headers=headers())
+        assert response.status_code == 200
+        career = response.json()["career_profile"]
+        frontend = next(d for d in career["directions"] if d["code"] == "frontend")
+        assert frontend["score"] == 3.5
+        assert career["leaders"] == []
+        assert career["conclusion"] == "no_clear_direction"
+        assert career["orientation"]["kind"] == "none"
+        assert "frontend" not in [card["code"] for card in career["careers"]]
+        assert "Frontend" not in career["next_step"]["title"]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_low_rating_reason_is_explained_with_an_orientation(games, local):
+    quests = {}
+    for kind in ("diagnosis", "code", "responsive", "ux", "data", "interview"):
+        qid = start(games, kind)
+        quests[kind] = qid
+        solve(games, qid, kind)
+        finish_game(games, qid)
+        rating = 5 if kind in (("data",) if local else ("diagnosis", "code")) else 2
+        if local and kind == "interview":
+            rating = 1
+        rate_game(games, qid, rating)
+        if local and kind == "data":
+            response = games.put(
+                f"/quests/{qid}/reflection-v2",
+                headers=headers(),
+                json={
+                    "request_id": str(uuid4()),
+                    "changes": [{"code": "verification", "rating": 2}],
+                },
+            )
+            assert response.status_code == 200
+    before = profile(games)["career_profile"]
+    response = games.put(
+        f"/quests/{quests['responsive']}/reflection-v2",
+        headers=headers(),
+        json={
+            "request_id": str(uuid4()),
+            "changes": [{"code": "interface", "rating": 2, "reason": "knowledge"}],
+        },
+    )
+    assert response.status_code == 200
+    for path in ("/activity-profile", "/final-report"):
+        after = games.get(path, headers=headers()).json()["career_profile"]
+        assert after["orientation"]["kind"] == ("local" if local else "direction")
+        assert [d["score"] for d in after["directions"]] == [
+            d["score"] for d in before["directions"]
+        ]
+        assert "Frontend" in after["next_step"]["explanation"]
+        assert "изучить основы" in after["next_step"]["explanation"]
 
 
 @pytest.mark.parametrize(
